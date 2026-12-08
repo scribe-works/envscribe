@@ -7,6 +7,22 @@ function Get-ManifestPath {
     return $null
 }
 
+function Resolve-ManifestPath {
+    param([string]$ExplicitPath)
+    $mp = Get-ManifestPath -ExplicitPath $ExplicitPath
+    if ($mp) { return $mp }
+
+    $defaultPath = Join-Path $env:USERPROFILE ".config\envscribe\manifest.json"
+    $inputPath = Read-Host "ENVCFG_PATH is not set. Enter path to manifest.json [default: $defaultPath]"
+    $mp = if ([string]::IsNullOrWhiteSpace($inputPath)) { $defaultPath } else { $inputPath.Trim() }
+    if (Test-Path -LiteralPath $mp) {
+        [Environment]::SetEnvironmentVariable("ENVCFG_PATH", $mp, "User")
+        $env:ENVCFG_PATH = $mp
+        Write-Host "[ENV] Set ENVCFG_PATH = $mp" -ForegroundColor Green
+    }
+    return $mp
+}
+
 function Expand-EnvPath {
     param([string]$PathStr)
     if (-not $PathStr) { return $PathStr }

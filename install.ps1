@@ -1,5 +1,9 @@
+[CmdletBinding()]
 param(
+    [Alias("BinPath")]
     [string]$BinDir = "$env:LOCALAPPDATA\envscribe\bin",
+
+    [Alias("ManifestPath", "OutPath")]
     [string]$ConfigPath
 )
 

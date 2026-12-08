@@ -10,6 +10,7 @@ param(
     [string]$Target,
     [string]$Value,
     [string]$Only,
+    [Alias("ManifestPath", "ConfigPath")]
     [string]$OutPath,
     [string]$Scaffold,
     [switch]$SafeToWipe,
@@ -42,17 +43,17 @@ switch ($Command) {
     }
 
     "audit" {
-        $mp = Get-ManifestPath -ExplicitPath $OutPath
+        $mp = Resolve-ManifestPath -ExplicitPath $OutPath
         Invoke-EnvscribeAudit -ManifestPath $mp
     }
 
     "sync" {
-        $mp = Get-ManifestPath -ExplicitPath $OutPath
+        $mp = Resolve-ManifestPath -ExplicitPath $OutPath
         Invoke-EnvscribeSync -ManifestPath $mp -DryRun:$DryRun
     }
 
     "apply" {
-        $mp = Get-ManifestPath -ExplicitPath $OutPath
+        $mp = Resolve-ManifestPath -ExplicitPath $OutPath
         $m = Load-Manifest -Path $mp
         Write-Host "=== ENVSCRIBE APPLY ===" -ForegroundColor Yellow
 
@@ -114,7 +115,7 @@ switch ($Command) {
     }
 
     "clean" {
-        $mp = Get-ManifestPath -ExplicitPath $OutPath
+        $mp = Resolve-ManifestPath -ExplicitPath $OutPath
         $m = Load-Manifest -Path $mp
         Write-Host "=== ENVSCRIBE CLEAN ===" -ForegroundColor Yellow
 
@@ -142,7 +143,7 @@ switch ($Command) {
             Write-Error "Usage: envscribe add -Name <id> -Type <cache|tool|vault> -Source <path> -Target <path> [-SafeToWipe] [-DryRun]"
             exit 1
         }
-        $mp = Get-ManifestPath -ExplicitPath $OutPath
+        $mp = Resolve-ManifestPath -ExplicitPath $OutPath
         $m = Load-Manifest -Path $mp
         if ($m.links | Where-Object { $_.name -eq $Name }) {
             Write-Error "Link '$Name' already exists in manifest."
@@ -173,7 +174,7 @@ switch ($Command) {
             Write-Error "Usage: envscribe add-env -Name <VAR_NAME> -Value <VALUE> [-DryRun]"
             exit 1
         }
-        $mp = Get-ManifestPath -ExplicitPath $OutPath
+        $mp = Resolve-ManifestPath -ExplicitPath $OutPath
         $m = Load-Manifest -Path $mp
         if ($DryRun) {
             Write-Host "  [DRY-RUN] Would set User Env '$Name' = '$Value' and save manifest." -ForegroundColor DarkCyan
@@ -191,7 +192,7 @@ switch ($Command) {
             Write-Error "Usage: envscribe remove -Name <id> [-Restore] [-DryRun]"
             exit 1
         }
-        $mp = Get-ManifestPath -ExplicitPath $OutPath
+        $mp = Resolve-ManifestPath -ExplicitPath $OutPath
         $m = Load-Manifest -Path $mp
         $targetLink = $m.links | Where-Object { $_.name -eq $Name } | Select-Object -First 1
         if (-not $targetLink) {
@@ -222,14 +223,22 @@ switch ($Command) {
 Envscribe CLI - DevDrive & Environment Manager
 
 Commands:
-  init      [-Scaffold <Drive>] [-OutPath <path>]   Scan OS and generate initial manifest.json
-  audit                                             Verify EnvVars, PATH, Links, and C:\ bloat
-  sync      [-DryRun]                               Detect new or stale links vs manifest
-  apply     [-DryRun] [-Only <name>]                Apply manifest safely (with backups & lock check)
-  clean     [-DryRun]                               Wipe safe cache targets and run prune commands
+  init      [-ManifestPath <path>] [-Scaffold <Drive>]
+              Scan OS and generate initial manifest.json
+  audit     [-ManifestPath <path>]
+              Verify EnvVars, PATH, Links, and C:\ folders > 500 MB
+  sync      [-ManifestPath <path>] [-DryRun]
+              Detect new or stale links vs manifest
+  apply     [-ManifestPath <path>] [-DryRun] [-Only <name>]
+              Apply manifest safely (with backups & lock check)
+  clean     [-ManifestPath <path>] [-DryRun]
+              Wipe safe cache targets and run prune commands
   add       -Name <id> -Type <cache|tool|vault> -Source <p> -Target <p> [-SafeToWipe] [-DryRun]
+              Move directory, create Junction, and register in manifest
   add-env   -Name <VAR> -Value <VAL> [-DryRun]
+              Set User EnvVar and register in manifest
   remove    -Name <id> [-Restore] [-DryRun]
+              Remove link from manifest (optionally restore files)
 "@
     }
 }

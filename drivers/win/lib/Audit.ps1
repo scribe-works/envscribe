@@ -42,7 +42,7 @@ function Invoke-EnvscribeAudit {
     foreach ($cat in @("tool", "cache", "vault", "unknown")) {
         $group = $grouped | Where-Object { $_.Name -eq $cat }
         if (-not $group) { continue }
-        Write-Host "  [$($cat.ToUpper())] ($($group.Count)):" -ForegroundColor White
+        Write-Host "  [$($cat.ToUpper())] ($($group.Count)):" -ForegroundColor Gray
         foreach ($link in ($group.Group | Sort-Object -Property name)) {
             $src = Expand-EnvPath $link.source
             $tgt = Expand-EnvPath $link.target

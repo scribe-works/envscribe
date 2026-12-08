@@ -132,6 +132,12 @@ function Invoke-EnvscribeInit {
     }
 
     if (Test-Path -LiteralPath $targetPath) {
+        $curEnv = [Environment]::GetEnvironmentVariable("ENVCFG_PATH", "User")
+        if ($curEnv -ne $targetPath) {
+            [Environment]::SetEnvironmentVariable("ENVCFG_PATH", $targetPath, "User")
+            $env:ENVCFG_PATH = $targetPath
+            Write-Host "[ENV] Bound ENVCFG_PATH = $targetPath" -ForegroundColor Green
+        }
         Write-Host "[WARN] Manifest already exists at '$targetPath'. Use 'envscribe sync' to update it." -ForegroundColor Yellow
         return
     }
