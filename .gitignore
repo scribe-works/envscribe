@@ -1,0 +1,13 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local test artifacts & logs
+*.log
+.envscribe/
+tests/TestResults.xml
+
+# Never commit private manifests inside the engine repo
+manifest.json

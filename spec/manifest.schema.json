@@ -1,0 +1,52 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Envscribe Manifest",
+  "type": "object",
+  "required": ["schema_version", "machine_id", "env_vars", "path_entries", "links", "cleanup"],
+  "properties": {
+    "schema_version": { "type": "string" },
+    "machine_id": { "type": "string" },
+    "volumes": {
+      "type": "object",
+      "properties": {
+        "system": { "type": "string" },
+        "dev_drive": { "type": "string" },
+        "vault": { "type": "string" }
+      }
+    },
+    "base_directories": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "env_vars": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "path_entries": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "links": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "category", "source", "target"],
+        "properties": {
+          "name": { "type": "string" },
+          "category": { "type": "string", "enum": ["cache", "tool", "vault", "unknown"] },
+          "source": { "type": "string" },
+          "target": { "type": "string" },
+          "safe_to_wipe": { "type": "boolean" },
+          "status": { "type": "string", "enum": ["active", "review_needed", "stale"] }
+        }
+      }
+    },
+    "cleanup": {
+      "type": "object",
+      "properties": {
+        "wipe_targets": { "type": "array", "items": { "type": "string" } },
+        "commands": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}
