@@ -15,10 +15,13 @@ param(
     [string]$Scaffold,
     [switch]$SafeToWipe,
     [switch]$Restore,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [switch]$NoMigrate,
+    [switch]$Help
 )
 
 $ErrorActionPreference = "Stop"
+if ($Help) { $Command = "help" }
 $LibDir = Join-Path $PSScriptRoot "lib"
 . (Join-Path $LibDir "Manifest.ps1")
 . (Join-Path $LibDir "FsOps.ps1")
@@ -171,11 +174,29 @@ switch ($Command) {
 
     "add-env" {
         if (-not $Name -or -not $Value) {
-            Write-Error "Usage: envscribe add-env -Name <VAR_NAME> -Value <VALUE> [-DryRun]"
+            Write-Error "Usage: envscribe add-env -Name <VAR_NAME> -Value <VALUE> [-NoMigrate] [-DryRun]"
             exit 1
         }
         $mp = Resolve-ManifestPath -ExplicitPath $OutPath
         $m = Load-Manifest -Path $mp
+
+        $oldVal = [Environment]::GetEnvironmentVariable($Name, "User")
+        if (-not $oldVal -and $m.env_vars.PSObject.Properties[$Name]) {
+            $oldVal = [string]$m.env_vars.PSObject.Properties[$Name].Value
+        }
+
+        if (-not $NoMigrate -and $oldVal -and ($oldVal.TrimEnd('\') -ine $Value.TrimEnd('\')) -and ($oldVal.Length -gt 3) -and (Test-Path -LiteralPath $oldVal -PathType Container)) {
+            if (Test-DirectoryLocked $oldVal) {
+                $hint = Get-LockHint -Path $oldVal -LinkName $Name
+                Write-Host "  [BLOCKED] '$oldVal' is locked by a running process." -ForegroundColor Red
+                Write-Host "    -> Action: $hint" -ForegroundColor Yellow
+                exit 1
+            }
+            Write-Host "  [MIGRATE] Moving directory '$oldVal' -> '$Value'..." -ForegroundColor Cyan
+            $moved = Move-DirectorySafe -Source $oldVal -Target $Value -DryRun:$DryRun
+            if (-not $moved) { exit 1 }
+        }
+
         if ($DryRun) {
             Write-Host "  [DRY-RUN] Would set User Env '$Name' = '$Value' and save manifest." -ForegroundColor DarkCyan
         } else {
@@ -235,8 +256,8 @@ Commands:
               Wipe safe cache targets and run prune commands
   add       -Name <id> -Type <cache|tool|vault> -Source <p> -Target <p> [-SafeToWipe] [-DryRun]
               Move directory, create Junction, and register in manifest
-  add-env   -Name <VAR> -Value <VAL> [-DryRun]
-              Set User EnvVar and register in manifest
+  add-env   -Name <VAR> -Value <VAL> [-NoMigrate] [-DryRun]
+              Set User EnvVar, migrate old folder if changed, and register in manifest
   remove    -Name <id> [-Restore] [-DryRun]
               Remove link from manifest (optionally restore files)
 "@

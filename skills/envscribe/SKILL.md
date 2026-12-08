@@ -23,5 +23,5 @@ description: Manage, audit, sync, clean, and scale the DevDrive environment (Too
 - `envscribe apply [-DryRun] [-Only <name>]` — Idempotently apply manifest with automatic backups and lock checks.
 - `envscribe clean [-DryRun]` — Purge `wipe_targets` and run package manager prunes.
 - `envscribe add -Name <id> -Type <cache|tool|vault> -Source <path> -Target <path> [-SafeToWipe] [-DryRun]`
-- `envscribe add-env -Name <VAR> -Value <path> [-DryRun]`
+- `envscribe add-env -Name <VAR> -Value <path> [-NoMigrate] [-DryRun]` — Sets EnvVar and automatically migrates existing directory if the path changed.
 - `envscribe remove -Name <id> [-Restore] [-DryRun]`
