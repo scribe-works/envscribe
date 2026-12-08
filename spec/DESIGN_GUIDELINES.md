@@ -1,0 +1,28 @@
+# Envscribe Design & Development Guidelines
+
+## 1. Architectural Invariants
+- **Zero-Knowledge Engine:** Public code must NEVER contain hardcoded personal drive letters (`F:\`), machine names, or private config repo paths (`my-env-config`).
+- **Bootstrap vs. Managed State:** `install.ps1` / `uninstall.ps1` manage the global CLI shim and `ENVCFG_PATH`. `manifest.json` manages only user environment assets (`EnvVars`, `PATH`, `Links`, `Cleanup`).
+- **Safety First:** Any command that mutates the filesystem or registry MUST support `-DryRun` and create an environment snapshot backup before applying changes.
+
+## 2. CLI & UX Conventions
+- **Unified Parameter Names:**
+  - Use `-ManifestPath` (aliases: `-OutPath`, `-ConfigPath`) for manifest file paths.
+  - Use `-BinDir` (alias: `-BinPath`) for CLI shim directories.
+  - Use `-DryRun` for simulation mode and `-Help` for command usage.
+- **Interactive Prompt Rule:**
+  - If a required path is missing from both CLI flags and `ENVCFG_PATH`, prompt the user interactively with a neutral default (e.g., `%USERPROFILE%\.config\envscribe\manifest.json`).
+  - If a flag is passed explicitly, NEVER block execution with interactive prompts.
+- **Terminal Color Semantics:**
+  - `Yellow`: Section headers (`=== ENVSCRIBE ... ===`) and actionable hints.
+  - `Cyan`: Subsections (`[1]`, `[2]`) and manifest save confirmations.
+  - `Green`: `[OK]`, created, or synced items.
+  - `DarkYellow`: Non-fatal warnings (`[WARN]`, `[STALE]`).
+  - `Red`: Errors, `[DRIFT]`, `[MISSING]`, `[CONFLICT]`, `[BLOCKED]`.
+  - `Gray` / `DarkGray`: Group labels (`[TOOL]`, `[CACHE]`) and metadata (avoid bright `White`).
+
+## 3. PowerShell Standards (`drivers/win/`)
+- **Compatibility:** Must run cleanly on both **Windows PowerShell 5.1** and **PowerShell 7+** with zero external module dependencies.
+- **Strict Binding:** Always use `[CmdletBinding()]` on public script entry points (`install.ps1`, `uninstall.ps1`, `envscribe.ps1`) so typos in flags fail fast.
+- **Encoding & Language:** All public code, CLI output, and docs must be in English and saved as **UTF-8 without BOM**.
+- **Testing:** Every new parsing, path-contraction, or filesystem helper must have a corresponding Pester test in `drivers/win/tests/Envscribe.Tests.ps1`.

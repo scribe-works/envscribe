@@ -1,11 +1,31 @@
+<#
+.SYNOPSIS
+Uninstalls the envscribe CLI shim and unbinds ENVCFG_PATH without touching your manifest or symlinks.
+.EXAMPLE
+.\uninstall.ps1 -BinDir "F:\Tools\bin" -RemoveFromPath
+#>
 [CmdletBinding()]
 param(
     [Alias("BinPath")]
     [string]$BinDir = "$env:LOCALAPPDATA\envscribe\bin",
-    [switch]$RemoveFromPath
+    [switch]$RemoveFromPath,
+    [switch]$Help
 )
 
 $ErrorActionPreference = "Stop"
+if ($Help) {
+    Write-Host @"
+Envscribe Uninstaller
+
+Usage:
+  .\uninstall.ps1 [-BinDir <path>] [-RemoveFromPath] [-Help]
+
+Parameters:
+  -BinDir           Directory where envscribe.cmd is installed (aliases: -BinPath).
+  -RemoveFromPath   Force-remove BinDir from User PATH even if other files exist in it.
+"@
+    exit 0
+}
 if (-not $PSBoundParameters.ContainsKey("BinDir")) {
     $detectedCmd = Get-Command "envscribe.cmd" -ErrorAction SilentlyContinue
     $suggested = if ($detectedCmd) { Split-Path -Parent $detectedCmd.Source } else { $BinDir }

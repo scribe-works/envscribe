@@ -2,6 +2,7 @@ function Invoke-EnvscribeAudit {
     param([Parameter(Mandatory)][string]$ManifestPath)
     $m = Load-Manifest -Path $ManifestPath
     Write-Host "=== ENVSCRIBE AUDIT ($($m.machine_id)) ===" -ForegroundColor Yellow
+    Write-Host "Manifest: $ManifestPath" -ForegroundColor DarkGray
     if ($m.volumes) {
         $volLine = "Volumes: System=$($m.volumes.system), DevDrive=$($m.volumes.dev_drive)"
         if ($m.volumes.vault) { $volLine += ", Vault=$($m.volumes.vault)" }

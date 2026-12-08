@@ -1,13 +1,35 @@
+<#
+.SYNOPSIS
+Installs the envscribe global CLI shim and optionally binds ENVCFG_PATH.
+.EXAMPLE
+.\install.ps1 -BinDir "F:\Tools\bin" -ConfigPath "F:\Projects\my-env-config\manifest.json"
+#>
 [CmdletBinding()]
 param(
     [Alias("BinPath")]
     [string]$BinDir = "$env:LOCALAPPDATA\envscribe\bin",
 
     [Alias("ManifestPath", "OutPath")]
-    [string]$ConfigPath
+    [string]$ConfigPath,
+
+    [switch]$Help
 )
 
 $ErrorActionPreference = "Stop"
+if ($Help) {
+    Write-Host @"
+Envscribe Installer
+
+Usage:
+  .\install.ps1 [-BinDir <path>] [-ConfigPath <manifest_path>] [-Help]
+
+Parameters:
+  -BinDir       Directory for envscribe.cmd shim (aliases: -BinPath).
+                Default: `$env:LOCALAPPDATA\envscribe\bin
+  -ConfigPath   Optional path to manifest.json to set ENVCFG_PATH (aliases: -ManifestPath, -OutPath).
+"@
+    exit 0
+}
 if (-not $PSBoundParameters.ContainsKey("BinDir")) {
     $inputBin = Read-Host "Enter install directory for envscribe.cmd [default: $BinDir]"
     if (-not [string]::IsNullOrWhiteSpace($inputBin)) { $BinDir = $inputBin.Trim() }

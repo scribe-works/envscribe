@@ -202,36 +202,78 @@ function Invoke-EnvscribeSync {
     $scan = Invoke-DiscoveryScan
 
     Write-Host "=== ENVSCRIBE SYNC ===" -ForegroundColor Yellow
+    $changed = 0
+
+    # 1. Links
     $existingSources = @{}
     foreach ($l in $m.links) {
         $existingSources[(Expand-EnvPath $l.source).TrimEnd('\').ToLower()] = $l
     }
-
-    $added = 0
     foreach ($found in $scan.links) {
         $expanded = (Expand-EnvPath $found.source).TrimEnd('\').ToLower()
         if (-not $existingSources.ContainsKey($expanded)) {
             Write-Host "  [NEW LINK] $($found.source) -> $($found.target) ($($found.category))" -ForegroundColor Green
             if (-not $DryRun) {
                 $m.links += $found
-                $added++
+                $changed++
             }
         }
     }
-
     foreach ($l in $m.links) {
         $src = Expand-EnvPath $l.source
         $tgt = Expand-EnvPath $l.target
         if (-not (Test-Path -LiteralPath $src) -and -not (Test-Path -LiteralPath $tgt)) {
-            Write-Host "  [STALE] '$($l.name)': neither source ($src) nor target ($tgt) exists." -ForegroundColor DarkYellow
+            Write-Host "  [STALE LINK] '$($l.name)': neither source ($src) nor target ($tgt) exists." -ForegroundColor DarkYellow
+        }
+    }
+
+    # 2. EnvVars
+    foreach ($prop in $scan.env_vars.PSObject.Properties) {
+        $existingProp = $m.env_vars.PSObject.Properties[$prop.Name]
+        if (-not $existingProp) {
+            Write-Host "  [NEW ENV] $($prop.Name) = $($prop.Value)" -ForegroundColor Green
+            if (-not $DryRun) {
+                $m.env_vars | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $prop.Value -Force
+                $changed++
+            }
+        } elseif ($existingProp.Value -ne $prop.Value) {
+            Write-Host "  [UPDATED ENV] $($prop.Name): '$($existingProp.Value)' -> '$($prop.Value)'" -ForegroundColor Cyan
+            if (-not $DryRun) {
+                $m.env_vars | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $prop.Value -Force
+                $changed++
+            }
+        }
+    }
+    foreach ($prop in $m.env_vars.PSObject.Properties) {
+        if (-not [Environment]::GetEnvironmentVariable($prop.Name, "User")) {
+            Write-Host "  [STALE ENV] '$($prop.Name)' is in manifest but missing from User EnvVars." -ForegroundColor DarkYellow
+        }
+    }
+
+    # 3. User PATH
+    $manifestPathNorm = @($m.path_entries | ForEach-Object { $_.TrimEnd('\').ToLower() })
+    $sysPathNorm = @($scan.path_entries | ForEach-Object { $_.TrimEnd('\').ToLower() })
+    foreach ($p in $scan.path_entries) {
+        if ($manifestPathNorm -notcontains $p.TrimEnd('\').ToLower()) {
+            Write-Host "  [NEW PATH] $p" -ForegroundColor Green
+            if (-not $DryRun) {
+                $m.path_entries += $p
+                $manifestPathNorm += $p.TrimEnd('\').ToLower()
+                $changed++
+            }
+        }
+    }
+    foreach ($p in $m.path_entries) {
+        if ($sysPathNorm -notcontains $p.TrimEnd('\').ToLower()) {
+            Write-Host "  [STALE PATH] '$p' is in manifest but missing from User PATH." -ForegroundColor DarkYellow
         }
     }
 
     if ($DryRun) {
         Write-Host "`n[DRY-RUN] No changes written to manifest." -ForegroundColor DarkCyan
-    } elseif ($added -gt 0) {
+    } elseif ($changed -gt 0) {
         Save-Manifest -Data $m -Path $ManifestPath
     } else {
-        Write-Host "  [OK] Manifest is in sync with discovered links." -ForegroundColor Green
+        Write-Host "  [OK] Manifest is in sync with OS (Links, EnvVars, PATH)." -ForegroundColor Green
     }
 }
