@@ -4,14 +4,18 @@ function Find-ExistingJunctions {
         [int]$MaxDepth = 4
     )
     $ignoreNames = @("node_modules", ".git", "Application Data", "History", "Temporary Internet Files", "WindowsApps", "WinSxS", "Temp")
-    $found = @()
+    $seenSources = @{}
 
     function Walk-Dir([string]$Dir, [int]$Depth) {
         if ($Depth -gt $MaxDepth) { return }
         $children = Get-ChildItem -LiteralPath $Dir -Directory -Force -ErrorAction SilentlyContinue
         foreach ($c in $children) {
             if ($ignoreNames -contains $c.Name) { continue }
+            if ($Dir -ieq $env:USERPROFILE -and $c.Name -ieq "AppData") { continue }
             if ($c.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+                $normSrc = $c.FullName.TrimEnd('\').ToLower()
+                if ($seenSources.ContainsKey($normSrc)) { continue }
+                $seenSources[$normSrc] = $true
                 $target = Get-ReparseTarget $c.FullName
                 if ($target) {
                     $script:discovered += [PSCustomObject]@{
@@ -43,7 +47,7 @@ function Get-LinkClassification {
     if ($t -match "\\tools\\" -or $t -match "global$") {
         return @{ category = "tool"; safe_to_wipe = $false; status = "active" }
     }
-    if ($t -match "backup" -or ($t -notmatch "^c:\\" -and $t -notmatch "^f:\\")) {
+    if ($t -match "backup" -or $t -match "\\vault\\") {
         return @{ category = "vault"; safe_to_wipe = $false; status = "active" }
     }
     return @{ category = "unknown"; safe_to_wipe = $false; status = "review_needed" }
@@ -122,7 +126,7 @@ function Invoke-EnvscribeInit {
 
     $targetPath = Get-ManifestPath -ExplicitPath $OutPath
     if (-not $targetPath) {
-        $defaultPath = "F:\Projects\ScribeWorks\my-env-config\manifest.json"
+        $defaultPath = Join-Path $env:USERPROFILE ".config\envscribe\manifest.json"
         $inputPath = Read-Host "Enter path for new manifest.json [default: $defaultPath]"
         $targetPath = if ([string]::IsNullOrWhiteSpace($inputPath)) { $defaultPath } else { $inputPath }
     }
@@ -143,12 +147,13 @@ function Invoke-EnvscribeInit {
     }
     $baseDirs = @($baseDirs | Select-Object -Unique | Sort-Object)
 
+    $detectedDevDrive = ($baseDirs | Where-Object { $_ -notmatch "^C:\\" } | ForEach-Object { $_.Substring(0, 2) } | Select-Object -First 1)
     $manifest = [ordered]@{
         schema_version   = "1.0"
         machine_id       = $env:COMPUTERNAME
         volumes          = [ordered]@{
             system    = "C:"
-            dev_drive = if ($ScaffoldDrive) { $ScaffoldDrive.TrimEnd('\') } else { "F:" }
+            dev_drive = if ($ScaffoldDrive) { $ScaffoldDrive.TrimEnd('\') } elseif ($detectedDevDrive) { $detectedDevDrive } else { "" }
         }
         base_directories = $baseDirs
         env_vars         = $scan.env_vars

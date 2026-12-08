@@ -2,6 +2,12 @@ function Invoke-EnvscribeAudit {
     param([Parameter(Mandatory)][string]$ManifestPath)
     $m = Load-Manifest -Path $ManifestPath
     Write-Host "=== ENVSCRIBE AUDIT ($($m.machine_id)) ===" -ForegroundColor Yellow
+    if ($m.volumes) {
+        Write-Host "Volumes: System=$($m.volumes.system), DevDrive=$($m.volumes.dev_drive)" -ForegroundColor DarkGray
+    }
+    if ($m.base_directories.Count -gt 0) {
+        Write-Host "Base Dirs: $($m.base_directories -join ', ')" -ForegroundColor DarkGray
+    }
 
     Write-Host "`n[1] Environment Variables:" -ForegroundColor Cyan
     foreach ($prop in $m.env_vars.PSObject.Properties) {
@@ -67,20 +73,27 @@ function Invoke-EnvscribeAudit {
 
     Write-Host "`n[5] Heavy unmanaged folders on C:\ (> 500 MB):" -ForegroundColor Cyan
     $scanRoots = @($env:USERPROFILE, $env:APPDATA, $env:LOCALAPPDATA) | Select-Object -Unique
-    $heavyCount = 0
+    $heavyFolders = @()
     foreach ($root in $scanRoots) {
         Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object {
+            if ($root -ieq $env:USERPROFILE -and $_.Name -ieq "AppData") { return }
             if (-not ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
                 $sum = (Get-ChildItem -LiteralPath $_.FullName -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
                 if ($sum -gt 500MB) {
-                    $gb = [math]::Round($sum / 1GB, 2)
-                    Write-Host "  [WARN] ${gb} GB : $($_.FullName)" -ForegroundColor DarkYellow
-                    $heavyCount++
+                    $heavyFolders += [PSCustomObject]@{
+                        SizeBytes = $sum
+                        SizeGB    = [math]::Round($sum / 1GB, 2)
+                        Path      = $_.FullName
+                    }
                 }
             }
         }
     }
-    if ($heavyCount -eq 0) {
+    if ($heavyFolders.Count -eq 0) {
         Write-Host "  [OK] No unmanaged folders > 500 MB found." -ForegroundColor Green
+    } else {
+        $heavyFolders | Sort-Object -Property SizeBytes -Descending | ForEach-Object {
+            Write-Host "  [WARN] $($_.SizeGB) GB : $($_.Path)" -ForegroundColor DarkYellow
+        }
     }
 }

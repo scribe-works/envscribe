@@ -1,5 +1,5 @@
 param(
-    [string]$BinDir = "F:\Tools\bin",
+    [string]$BinDir = "$env:LOCALAPPDATA\envscribe\bin",
     [string]$ConfigPath
 )
 
