@@ -4,6 +4,10 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if (-not $PSBoundParameters.ContainsKey("BinDir")) {
+    $inputBin = Read-Host "Enter install directory for envscribe.cmd [default: $BinDir]"
+    if (-not [string]::IsNullOrWhiteSpace($inputBin)) { $BinDir = $inputBin.Trim() }
+}
 $EngineScript = Join-Path $PSScriptRoot "drivers\win\envscribe.ps1"
 
 if (-not (Test-Path $EngineScript)) {

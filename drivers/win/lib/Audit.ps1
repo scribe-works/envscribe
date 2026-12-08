@@ -3,7 +3,9 @@ function Invoke-EnvscribeAudit {
     $m = Load-Manifest -Path $ManifestPath
     Write-Host "=== ENVSCRIBE AUDIT ($($m.machine_id)) ===" -ForegroundColor Yellow
     if ($m.volumes) {
-        Write-Host "Volumes: System=$($m.volumes.system), DevDrive=$($m.volumes.dev_drive)" -ForegroundColor DarkGray
+        $volLine = "Volumes: System=$($m.volumes.system), DevDrive=$($m.volumes.dev_drive)"
+        if ($m.volumes.vault) { $volLine += ", Vault=$($m.volumes.vault)" }
+        Write-Host $volLine -ForegroundColor DarkGray
     }
     if ($m.base_directories.Count -gt 0) {
         Write-Host "Base Dirs: $($m.base_directories -join ', ')" -ForegroundColor DarkGray
@@ -27,7 +29,7 @@ function Invoke-EnvscribeAudit {
     if ($rawPath) {
         $userPathNorm = $rawPath -split ";" | Where-Object { $_ -ne "" } | ForEach-Object { $_.TrimEnd('\').ToLower() }
     }
-    foreach ($p in $m.path_entries) {
+    foreach ($p in ($m.path_entries | Sort-Object)) {
         if ($userPathNorm -contains $p.TrimEnd('\').ToLower()) {
             Write-Host "  [OK] $p" -ForegroundColor Green
         } else {
@@ -36,22 +38,28 @@ function Invoke-EnvscribeAudit {
     }
 
     Write-Host "`n[3] Links (Junctions/Symlinks):" -ForegroundColor Cyan
-    foreach ($link in $m.links) {
-        $src = Expand-EnvPath $link.source
-        $tgt = Expand-EnvPath $link.target
-        if (Test-IsReparsePoint $src) {
-            $actualTgt = Get-ReparseTarget $src
-            if (-not (Test-Path -LiteralPath $tgt)) {
-                Write-Host "  [BROKEN] $($link.name): target missing '$tgt'" -ForegroundColor Red
-            } elseif ($actualTgt -and ($actualTgt.TrimEnd('\') -ine $tgt.TrimEnd('\'))) {
-                Write-Host "  [DRIFT] $($link.name): points to '$actualTgt', expected '$tgt'" -ForegroundColor Red
+    $grouped = $m.links | Group-Object -Property category
+    foreach ($cat in @("tool", "cache", "vault", "unknown")) {
+        $group = $grouped | Where-Object { $_.Name -eq $cat }
+        if (-not $group) { continue }
+        Write-Host "  [$($cat.ToUpper())] ($($group.Count)):" -ForegroundColor White
+        foreach ($link in ($group.Group | Sort-Object -Property name)) {
+            $src = Expand-EnvPath $link.source
+            $tgt = Expand-EnvPath $link.target
+            if (Test-IsReparsePoint $src) {
+                $actualTgt = Get-ReparseTarget $src
+                if (-not (Test-Path -LiteralPath $tgt)) {
+                    Write-Host "    [BROKEN] $($link.name): target missing '$tgt'" -ForegroundColor Red
+                } elseif ($actualTgt -and ($actualTgt.TrimEnd('\') -ine $tgt.TrimEnd('\'))) {
+                    Write-Host "    [DRIFT] $($link.name): points to '$actualTgt', expected '$tgt'" -ForegroundColor Red
+                } else {
+                    Write-Host "    [OK] $($link.name): $src -> $tgt" -ForegroundColor Green
+                }
+            } elseif (Test-Path -LiteralPath $src) {
+                Write-Host "    [CONFLICT] $($link.name): '$src' is a regular folder, not a link!" -ForegroundColor Red
             } else {
-                Write-Host "  [OK] $($link.name): $src -> $tgt" -ForegroundColor Green
+                Write-Host "    [MISSING] $($link.name): $src -> $tgt" -ForegroundColor Red
             }
-        } elseif (Test-Path -LiteralPath $src) {
-            Write-Host "  [CONFLICT] $($link.name): '$src' is a regular folder, not a link!" -ForegroundColor Red
-        } else {
-            Write-Host "  [MISSING] $($link.name): $src -> $tgt" -ForegroundColor Red
         }
     }
 

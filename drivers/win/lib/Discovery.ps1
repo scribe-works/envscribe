@@ -147,14 +147,23 @@ function Invoke-EnvscribeInit {
     }
     $baseDirs = @($baseDirs | Select-Object -Unique | Sort-Object)
 
-    $detectedDevDrive = ($baseDirs | Where-Object { $_ -notmatch "^C:\\" } | ForEach-Object { $_.Substring(0, 2) } | Select-Object -First 1)
+    $refsVol = Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.FileSystem -eq "ReFS" -and $_.DriveLetter } | Select-Object -First 1
+    $topDevDrive = ($scan.links | Where-Object { $_.category -in @("cache", "tool") -and $_.target -match "^([A-Za-z]:)" } | ForEach-Object { $matches[1] } | Group-Object | Sort-Object Count -Descending | Select-Object -First 1).Name
+    $detectedVault = ($scan.links | Where-Object { $_.category -eq "vault" -and $_.target -match "^([A-Za-z]:)" } | ForEach-Object { $matches[1] } | Select-Object -First 1)
+    $devDriveVal = if ($ScaffoldDrive) { $ScaffoldDrive.TrimEnd('\') } elseif ($refsVol) { "$($refsVol.DriveLetter):" } elseif ($topDevDrive) { $topDevDrive } else { "" }
+
+    $volumesObj = [ordered]@{
+        system    = "C:"
+        dev_drive = $devDriveVal
+    }
+    if ($detectedVault -and ($detectedVault -ine $devDriveVal)) {
+        $volumesObj["vault"] = $detectedVault
+    }
+
     $manifest = [ordered]@{
         schema_version   = "1.0"
         machine_id       = $env:COMPUTERNAME
-        volumes          = [ordered]@{
-            system    = "C:"
-            dev_drive = if ($ScaffoldDrive) { $ScaffoldDrive.TrimEnd('\') } elseif ($detectedDevDrive) { $detectedDevDrive } else { "" }
-        }
+        volumes          = $volumesObj
         base_directories = $baseDirs
         env_vars         = $scan.env_vars
         path_entries     = $scan.path_entries
