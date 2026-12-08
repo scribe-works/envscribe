@@ -1,0 +1,217 @@
+function Find-ExistingJunctions {
+    param(
+        [string[]]$Roots,
+        [int]$MaxDepth = 4
+    )
+    $ignoreNames = @("node_modules", ".git", "Application Data", "History", "Temporary Internet Files", "WindowsApps", "WinSxS", "Temp")
+    $found = @()
+
+    function Walk-Dir([string]$Dir, [int]$Depth) {
+        if ($Depth -gt $MaxDepth) { return }
+        $children = Get-ChildItem -LiteralPath $Dir -Directory -Force -ErrorAction SilentlyContinue
+        foreach ($c in $children) {
+            if ($ignoreNames -contains $c.Name) { continue }
+            if ($c.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+                $target = Get-ReparseTarget $c.FullName
+                if ($target) {
+                    $script:discovered += [PSCustomObject]@{
+                        Source = $c.FullName
+                        Target = $target
+                    }
+                }
+            } else {
+                Walk-Dir -Dir $c.FullName -Depth ($Depth + 1)
+            }
+        }
+    }
+
+    $script:discovered = @()
+    foreach ($r in $Roots) {
+        if (Test-Path -LiteralPath $r) {
+            Walk-Dir -Dir $r -Depth 1
+        }
+    }
+    return $script:discovered
+}
+
+function Get-LinkClassification {
+    param([string]$Target)
+    $t = $Target.ToLower()
+    if ($t -match "\\cache\\" -or $t -match "cache$") {
+        return @{ category = "cache"; safe_to_wipe = $true; status = "active" }
+    }
+    if ($t -match "\\tools\\" -or $t -match "global$") {
+        return @{ category = "tool"; safe_to_wipe = $false; status = "active" }
+    }
+    if ($t -match "backup" -or ($t -notmatch "^c:\\" -and $t -notmatch "^f:\\")) {
+        return @{ category = "vault"; safe_to_wipe = $false; status = "active" }
+    }
+    return @{ category = "unknown"; safe_to_wipe = $false; status = "review_needed" }
+}
+
+function Invoke-DiscoveryScan {
+    $scanRoots = @($env:USERPROFILE, $env:APPDATA, $env:LOCALAPPDATA) | Select-Object -Unique
+    $junctions = Find-ExistingJunctions -Roots $scanRoots -MaxDepth 4
+
+    $links = @()
+    $usedNames = @{}
+    foreach ($j in $junctions) {
+        $contractedSrc = Contract-EnvPath $j.Source
+        $leaf = (Split-Path -Leaf $j.Source) -replace '[^a-zA-Z0-9\-]', '-'
+        $parentLeaf = (Split-Path -Leaf (Split-Path -Parent $j.Source)) -replace '[^a-zA-Z0-9\-]', '-'
+        $name = "$parentLeaf-$leaf".Trim('-').ToLower()
+        if ($usedNames.ContainsKey($name)) {
+            $usedNames[$name]++
+            $name = "$name-$($usedNames[$name])"
+        } else {
+            $usedNames[$name] = 1
+        }
+
+        $cls = Get-LinkClassification -Target $j.Target
+        $links += [PSCustomObject]@{
+            name         = $name
+            category     = $cls.category
+            source       = $contractedSrc
+            target       = $j.Target
+            safe_to_wipe = $cls.safe_to_wipe
+            status       = $cls.status
+        }
+    }
+
+    # Scan User EnvVars (non-secret, path-like or known dev vars)
+    $secretPattern = "(TOKEN|KEY|SECRET|PASS|PWD|AUTH|CREDENTIAL)"
+    $devVarPattern = "(CACHE|HOME|PREFIX|TEMP|TMP|PATH|DIR|INSTALL|ROOT|BIN)"
+    $userVars = [Environment]::GetEnvironmentVariables("User")
+    $envObj = [ordered]@{}
+    foreach ($k in ($userVars.Keys | Sort-Object)) {
+        if ($k -ieq "Path" -or $k -ieq "ENVCFG_PATH" -or $k -match $secretPattern -or $k -match "^OneDrive") { continue }
+        $v = [string]$userVars[$k]
+        if (($v -match "^[D-Zd-z]:\\") -or ($k -match $devVarPattern -and $v -match "^[A-Za-z]:\\")) {
+            $envObj[$k] = $v
+        }
+    }
+
+    $userPathRaw = [Environment]::GetEnvironmentVariable("Path", "User")
+    $pathEntries = @()
+    if ($userPathRaw) {
+        $pathEntries = @($userPathRaw -split ";" | Where-Object { $_ -ne "" -and ($_ -notmatch "^%USERPROFILE%\\AppData\\Local\\Microsoft\\WindowsApps") })
+    }
+
+    return [PSCustomObject]@{
+        links        = $links
+        env_vars     = [PSCustomObject]$envObj
+        path_entries = $pathEntries
+    }
+}
+
+function Invoke-EnvscribeInit {
+    param(
+        [string]$OutPath,
+        [string]$ScaffoldDrive
+    )
+    if ($ScaffoldDrive) {
+        $drv = $ScaffoldDrive.TrimEnd('\').TrimEnd(':') + ":"
+        $stdDirs = @("$drv\Tools", "$drv\Tools\bin", "$drv\Cache", "$drv\Temp", "$drv\Projects", "$drv\Symbols")
+        foreach ($d in $stdDirs) {
+            if (-not (Test-Path -LiteralPath $d)) {
+                New-Item -ItemType Directory -Path $d -Force | Out-Null
+                Write-Host "[SCAFFOLD] Created: $d" -ForegroundColor Green
+            }
+        }
+    }
+
+    $targetPath = Get-ManifestPath -ExplicitPath $OutPath
+    if (-not $targetPath) {
+        $defaultPath = "F:\Projects\ScribeWorks\my-env-config\manifest.json"
+        $inputPath = Read-Host "Enter path for new manifest.json [default: $defaultPath]"
+        $targetPath = if ([string]::IsNullOrWhiteSpace($inputPath)) { $defaultPath } else { $inputPath }
+    }
+
+    if (Test-Path -LiteralPath $targetPath) {
+        Write-Host "[WARN] Manifest already exists at '$targetPath'. Use 'envscribe sync' to update it." -ForegroundColor Yellow
+        return
+    }
+
+    Write-Host "[INIT] Scanning current Windows environment (read-only)..." -ForegroundColor Cyan
+    $scan = Invoke-DiscoveryScan
+
+    $baseDirs = @()
+    foreach ($l in $scan.links) {
+        if ($l.target -match "^([A-Za-z]:\\[^\\]+)") {
+            $baseDirs += $matches[1]
+        }
+    }
+    $baseDirs = @($baseDirs | Select-Object -Unique | Sort-Object)
+
+    $manifest = [ordered]@{
+        schema_version   = "1.0"
+        machine_id       = $env:COMPUTERNAME
+        volumes          = [ordered]@{
+            system    = "C:"
+            dev_drive = if ($ScaffoldDrive) { $ScaffoldDrive.TrimEnd('\') } else { "F:" }
+        }
+        base_directories = $baseDirs
+        env_vars         = $scan.env_vars
+        path_entries     = $scan.path_entries
+        links            = $scan.links
+        cleanup          = [ordered]@{
+            wipe_targets = @()
+            commands     = @()
+        }
+    }
+
+    Save-Manifest -Data $manifest -Path $targetPath
+
+    $currentEnvCfg = [Environment]::GetEnvironmentVariable("ENVCFG_PATH", "User")
+    if ($currentEnvCfg -ne $targetPath) {
+        [Environment]::SetEnvironmentVariable("ENVCFG_PATH", $targetPath, "User")
+        $env:ENVCFG_PATH = $targetPath
+        Write-Host "[ENV] Set ENVCFG_PATH = $targetPath" -ForegroundColor Green
+    }
+
+    Write-Host "`n[DONE] Initial manifest created with $($scan.links.Count) links and $(($scan.env_vars.PSObject.Properties | Measure-Object).Count) env vars." -ForegroundColor Yellow
+    Write-Host "Next step: review '$targetPath' and run 'envscribe audit'." -ForegroundColor Yellow
+}
+
+function Invoke-EnvscribeSync {
+    param(
+        [Parameter(Mandatory)][string]$ManifestPath,
+        [switch]$DryRun
+    )
+    $m = Load-Manifest -Path $ManifestPath
+    $scan = Invoke-DiscoveryScan
+
+    Write-Host "=== ENVSCRIBE SYNC ===" -ForegroundColor Yellow
+    $existingSources = @{}
+    foreach ($l in $m.links) {
+        $existingSources[(Expand-EnvPath $l.source).TrimEnd('\').ToLower()] = $l
+    }
+
+    $added = 0
+    foreach ($found in $scan.links) {
+        $expanded = (Expand-EnvPath $found.source).TrimEnd('\').ToLower()
+        if (-not $existingSources.ContainsKey($expanded)) {
+            Write-Host "  [NEW LINK] $($found.source) -> $($found.target) ($($found.category))" -ForegroundColor Green
+            if (-not $DryRun) {
+                $m.links += $found
+                $added++
+            }
+        }
+    }
+
+    foreach ($l in $m.links) {
+        $src = Expand-EnvPath $l.source
+        $tgt = Expand-EnvPath $l.target
+        if (-not (Test-Path -LiteralPath $src) -and -not (Test-Path -LiteralPath $tgt)) {
+            Write-Host "  [STALE] '$($l.name)': neither source ($src) nor target ($tgt) exists." -ForegroundColor DarkYellow
+        }
+    }
+
+    if ($DryRun) {
+        Write-Host "`n[DRY-RUN] No changes written to manifest." -ForegroundColor DarkCyan
+    } elseif ($added -gt 0) {
+        Save-Manifest -Data $m -Path $ManifestPath
+    } else {
+        Write-Host "  [OK] Manifest is in sync with discovered links." -ForegroundColor Green
+    }
+}

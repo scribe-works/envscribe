@@ -1,0 +1,86 @@
+function Invoke-EnvscribeAudit {
+    param([Parameter(Mandatory)][string]$ManifestPath)
+    $m = Load-Manifest -Path $ManifestPath
+    Write-Host "=== ENVSCRIBE AUDIT ($($m.machine_id)) ===" -ForegroundColor Yellow
+
+    Write-Host "`n[1] Environment Variables:" -ForegroundColor Cyan
+    foreach ($prop in $m.env_vars.PSObject.Properties) {
+        $actual = [Environment]::GetEnvironmentVariable($prop.Name, "User")
+        if ($actual -eq $prop.Value) {
+            Write-Host "  [OK] $($prop.Name) = $actual" -ForegroundColor Green
+        } elseif (-not $actual) {
+            Write-Host "  [MISSING] $($prop.Name) (expected '$($prop.Value)')" -ForegroundColor Red
+        } else {
+            Write-Host "  [DRIFT] $($prop.Name): expected '$($prop.Value)', actual '$actual'" -ForegroundColor Red
+        }
+    }
+
+    Write-Host "`n[2] User PATH:" -ForegroundColor Cyan
+    $rawPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    $userPathNorm = @()
+    if ($rawPath) {
+        $userPathNorm = $rawPath -split ";" | Where-Object { $_ -ne "" } | ForEach-Object { $_.TrimEnd('\').ToLower() }
+    }
+    foreach ($p in $m.path_entries) {
+        if ($userPathNorm -contains $p.TrimEnd('\').ToLower()) {
+            Write-Host "  [OK] $p" -ForegroundColor Green
+        } else {
+            Write-Host "  [MISSING] $p" -ForegroundColor Red
+        }
+    }
+
+    Write-Host "`n[3] Links (Junctions/Symlinks):" -ForegroundColor Cyan
+    foreach ($link in $m.links) {
+        $src = Expand-EnvPath $link.source
+        $tgt = Expand-EnvPath $link.target
+        if (Test-IsReparsePoint $src) {
+            $actualTgt = Get-ReparseTarget $src
+            if (-not (Test-Path -LiteralPath $tgt)) {
+                Write-Host "  [BROKEN] $($link.name): target missing '$tgt'" -ForegroundColor Red
+            } elseif ($actualTgt -and ($actualTgt.TrimEnd('\') -ine $tgt.TrimEnd('\'))) {
+                Write-Host "  [DRIFT] $($link.name): points to '$actualTgt', expected '$tgt'" -ForegroundColor Red
+            } else {
+                Write-Host "  [OK] $($link.name): $src -> $tgt" -ForegroundColor Green
+            }
+        } elseif (Test-Path -LiteralPath $src) {
+            Write-Host "  [CONFLICT] $($link.name): '$src' is a regular folder, not a link!" -ForegroundColor Red
+        } else {
+            Write-Host "  [MISSING] $($link.name): $src -> $tgt" -ForegroundColor Red
+        }
+    }
+
+    Write-Host "`n[4] Semantic Checks:" -ForegroundColor Cyan
+    $warnings = 0
+    $pipx = $m.env_vars.PSObject.Properties["PIPX_HOME"]
+    if ($pipx -and ($pipx.Value -match "\\Cache\\")) {
+        Write-Host "  [WARN] PIPX_HOME points to Cache ('$($pipx.Value)'). Installed CLI tools belong in Tools." -ForegroundColor DarkYellow
+        $warnings++
+    }
+    $npmPrefix = $m.env_vars.PSObject.Properties["NPM_CONFIG_PREFIX"]
+    if ($npmPrefix -and ($userPathNorm -notcontains $npmPrefix.Value.TrimEnd('\').ToLower())) {
+        Write-Host "  [WARN] NPM_CONFIG_PREFIX ('$($npmPrefix.Value)') is not in User PATH." -ForegroundColor DarkYellow
+        $warnings++
+    }
+    if ($warnings -eq 0) {
+        Write-Host "  [OK] No semantic issues detected." -ForegroundColor Green
+    }
+
+    Write-Host "`n[5] Heavy unmanaged folders on C:\ (> 500 MB):" -ForegroundColor Cyan
+    $scanRoots = @($env:USERPROFILE, $env:APPDATA, $env:LOCALAPPDATA) | Select-Object -Unique
+    $heavyCount = 0
+    foreach ($root in $scanRoots) {
+        Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object {
+            if (-not ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+                $sum = (Get-ChildItem -LiteralPath $_.FullName -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+                if ($sum -gt 500MB) {
+                    $gb = [math]::Round($sum / 1GB, 2)
+                    Write-Host "  [WARN] ${gb} GB : $($_.FullName)" -ForegroundColor DarkYellow
+                    $heavyCount++
+                }
+            }
+        }
+    }
+    if ($heavyCount -eq 0) {
+        Write-Host "  [OK] No unmanaged folders > 500 MB found." -ForegroundColor Green
+    }
+}

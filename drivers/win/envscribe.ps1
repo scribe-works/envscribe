@@ -1,0 +1,235 @@
+param(
+    [Parameter(Position = 0)]
+    [ValidateSet("init", "audit", "sync", "apply", "clean", "add", "add-env", "remove", "help")]
+    [string]$Command = "help",
+
+    [string]$Name,
+    [ValidateSet("cache", "tool", "vault", "unknown")]
+    [string]$Type = "cache",
+    [string]$Source,
+    [string]$Target,
+    [string]$Value,
+    [string]$Only,
+    [string]$OutPath,
+    [string]$Scaffold,
+    [switch]$SafeToWipe,
+    [switch]$Restore,
+    [switch]$DryRun
+)
+
+$ErrorActionPreference = "Stop"
+$LibDir = Join-Path $PSScriptRoot "lib"
+. (Join-Path $LibDir "Manifest.ps1")
+. (Join-Path $LibDir "FsOps.ps1")
+. (Join-Path $LibDir "Discovery.ps1")
+. (Join-Path $LibDir "Audit.ps1")
+
+function Invoke-ApplyLink {
+    param($Link, [switch]$DryRun)
+    $src = Expand-EnvPath $Link.source
+    $dst = Expand-EnvPath $Link.target
+    $res = New-JunctionSafe -Source $src -Target $dst -LinkName $Link.name -DryRun:$DryRun
+    if ($res -eq "CREATED") {
+        Write-Host "  [LINK] Applied ($($Link.name)): $src -> $dst" -ForegroundColor Green
+    } elseif ($res -eq "ALREADY_OK") {
+        Write-Host "  [OK] $($Link.name)" -ForegroundColor DarkGray
+    }
+}
+
+switch ($Command) {
+    "init" {
+        Invoke-EnvscribeInit -OutPath $OutPath -ScaffoldDrive $Scaffold
+    }
+
+    "audit" {
+        $mp = Get-ManifestPath -ExplicitPath $OutPath
+        Invoke-EnvscribeAudit -ManifestPath $mp
+    }
+
+    "sync" {
+        $mp = Get-ManifestPath -ExplicitPath $OutPath
+        Invoke-EnvscribeSync -ManifestPath $mp -DryRun:$DryRun
+    }
+
+    "apply" {
+        $mp = Get-ManifestPath -ExplicitPath $OutPath
+        $m = Load-Manifest -Path $mp
+        Write-Host "=== ENVSCRIBE APPLY ===" -ForegroundColor Yellow
+
+        if (-not $DryRun) {
+            Backup-EnvironmentState -ManifestPath $mp
+        }
+
+        if (-not $Only) {
+            foreach ($dir in $m.base_directories) {
+                if (-not (Test-Path -LiteralPath $dir)) {
+                    if ($DryRun) { Write-Host "  [DRY-RUN] Create dir: $dir" -ForegroundColor DarkCyan }
+                    else {
+                        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+                        Write-Host "  [DIR] Created: $dir" -ForegroundColor Green
+                    }
+                }
+            }
+
+            foreach ($prop in $m.env_vars.PSObject.Properties) {
+                $cur = [Environment]::GetEnvironmentVariable($prop.Name, "User")
+                if ($cur -ne $prop.Value) {
+                    if ($DryRun) { Write-Host "  [DRY-RUN] Set Env $($prop.Name) = $($prop.Value)" -ForegroundColor DarkCyan }
+                    else {
+                        [Environment]::SetEnvironmentVariable($prop.Name, $prop.Value, "User")
+                        Write-Host "  [ENV] Set: $($prop.Name) = $($prop.Value)" -ForegroundColor Green
+                    }
+                }
+            }
+
+            $rawPath = [Environment]::GetEnvironmentVariable("Path", "User")
+            $pathList = @()
+            if ($rawPath) { $pathList = $rawPath -split ";" | Where-Object { $_ -ne "" } }
+            $normList = $pathList | ForEach-Object { $_.TrimEnd('\').ToLower() }
+            $updated = $false
+            foreach ($p in $m.path_entries) {
+                if ($normList -notcontains $p.TrimEnd('\').ToLower()) {
+                    if ($DryRun) { Write-Host "  [DRY-RUN] Add to PATH: $p" -ForegroundColor DarkCyan }
+                    else {
+                        $pathList += $p
+                        $normList += $p.TrimEnd('\').ToLower()
+                        $updated = $true
+                        Write-Host "  [PATH] Added: $p" -ForegroundColor Green
+                    }
+                }
+            }
+            if ($updated -and -not $DryRun) {
+                [Environment]::SetEnvironmentVariable("Path", ($pathList -join ";"), "User")
+            }
+        }
+
+        $linksToProcess = if ($Only) { @($m.links | Where-Object { $_.name -eq $Only }) } else { $m.links }
+        if ($Only -and $linksToProcess.Count -eq 0) {
+            Write-Error "Link '$Only' not found in manifest."
+            exit 1
+        }
+        foreach ($link in $linksToProcess) {
+            Invoke-ApplyLink -Link $link -DryRun:$DryRun
+        }
+    }
+
+    "clean" {
+        $mp = Get-ManifestPath -ExplicitPath $OutPath
+        $m = Load-Manifest -Path $mp
+        Write-Host "=== ENVSCRIBE CLEAN ===" -ForegroundColor Yellow
+
+        foreach ($item in $m.cleanup.wipe_targets) {
+            $parent = Split-Path -Parent $item
+            if ($parent -and (Test-Path -LiteralPath $parent)) {
+                if ($DryRun) { Write-Host "  [DRY-RUN] Wipe: $item" -ForegroundColor DarkCyan }
+                else {
+                    Remove-Item -Path $item -Recurse -Force -ErrorAction SilentlyContinue
+                    Write-Host "  [WIPED] $item" -ForegroundColor Green
+                }
+            }
+        }
+        foreach ($cmd in $m.cleanup.commands) {
+            if ($DryRun) { Write-Host "  [DRY-RUN] Exec: $cmd" -ForegroundColor DarkCyan }
+            else {
+                Write-Host "  [EXEC] $cmd" -ForegroundColor Cyan
+                Invoke-Expression $cmd
+            }
+        }
+    }
+
+    "add" {
+        if (-not $Name -or -not $Source -or -not $Target) {
+            Write-Error "Usage: envscribe add -Name <id> -Type <cache|tool|vault> -Source <path> -Target <path> [-SafeToWipe] [-DryRun]"
+            exit 1
+        }
+        $mp = Get-ManifestPath -ExplicitPath $OutPath
+        $m = Load-Manifest -Path $mp
+        if ($m.links | Where-Object { $_.name -eq $Name }) {
+            Write-Error "Link '$Name' already exists in manifest."
+            exit 1
+        }
+        $newLink = [PSCustomObject]@{
+            name         = $Name
+            category     = $Type
+            source       = Contract-EnvPath $Source
+            target       = $Target
+            safe_to_wipe = [bool]$SafeToWipe
+            status       = "active"
+        }
+        if (-not $DryRun) {
+            $m.links += $newLink
+            if ($SafeToWipe -and ($Type -eq "cache")) {
+                $m.cleanup.wipe_targets += "$Target\*"
+            }
+            Save-Manifest -Data $m -Path $mp
+        } else {
+            Write-Host "  [DRY-RUN] Would register link '$Name' in manifest." -ForegroundColor DarkCyan
+        }
+        Invoke-ApplyLink -Link $newLink -DryRun:$DryRun
+    }
+
+    "add-env" {
+        if (-not $Name -or -not $Value) {
+            Write-Error "Usage: envscribe add-env -Name <VAR_NAME> -Value <VALUE> [-DryRun]"
+            exit 1
+        }
+        $mp = Get-ManifestPath -ExplicitPath $OutPath
+        $m = Load-Manifest -Path $mp
+        if ($DryRun) {
+            Write-Host "  [DRY-RUN] Would set User Env '$Name' = '$Value' and save manifest." -ForegroundColor DarkCyan
+        } else {
+            Backup-EnvironmentState -ManifestPath $mp
+            $m.env_vars | Add-Member -NotePropertyName $Name -NotePropertyValue $Value -Force
+            Save-Manifest -Data $m -Path $mp
+            [Environment]::SetEnvironmentVariable($Name, $Value, "User")
+            Write-Host "  [ENV] Set: $Name = $Value" -ForegroundColor Green
+        }
+    }
+
+    "remove" {
+        if (-not $Name) {
+            Write-Error "Usage: envscribe remove -Name <id> [-Restore] [-DryRun]"
+            exit 1
+        }
+        $mp = Get-ManifestPath -ExplicitPath $OutPath
+        $m = Load-Manifest -Path $mp
+        $targetLink = $m.links | Where-Object { $_.name -eq $Name } | Select-Object -First 1
+        if (-not $targetLink) {
+            Write-Error "Link '$Name' not found in manifest."
+            exit 1
+        }
+        if ($Restore) {
+            $src = Expand-EnvPath $targetLink.source
+            $dst = Expand-EnvPath $targetLink.target
+            if ($DryRun) {
+                Write-Host "  [DRY-RUN] Remove junction '$src' and move files back from '$dst'" -ForegroundColor DarkCyan
+            } else {
+                if (Test-IsReparsePoint $src) { [System.IO.Directory]::Delete($src) }
+                if (Test-Path -LiteralPath $dst) { Move-DirectorySafe -Source $dst -Target $src | Out-Null }
+            }
+        }
+        if (-not $DryRun) {
+            $m.links = @($m.links | Where-Object { $_.name -ne $Name })
+            Save-Manifest -Data $m -Path $mp
+            Write-Host "  [REMOVED] '$Name' removed from manifest." -ForegroundColor Green
+        } else {
+            Write-Host "  [DRY-RUN] Would remove '$Name' from manifest." -ForegroundColor DarkCyan
+        }
+    }
+
+    default {
+        Write-Host @"
+Envscribe CLI - DevDrive & Environment Manager
+
+Commands:
+  init      [-Scaffold <Drive>] [-OutPath <path>]   Scan OS and generate initial manifest.json
+  audit                                             Verify EnvVars, PATH, Links, and C:\ bloat
+  sync      [-DryRun]                               Detect new or stale links vs manifest
+  apply     [-DryRun] [-Only <name>]                Apply manifest safely (with backups & lock check)
+  clean     [-DryRun]                               Wipe safe cache targets and run prune commands
+  add       -Name <id> -Type <cache|tool|vault> -Source <p> -Target <p> [-SafeToWipe] [-DryRun]
+  add-env   -Name <VAR> -Value <VAL> [-DryRun]
+  remove    -Name <id> [-Restore] [-DryRun]
+"@
+    }
+}
