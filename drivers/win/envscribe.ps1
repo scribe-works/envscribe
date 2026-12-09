@@ -261,11 +261,40 @@ switch ($Command) {
             if (-not $moved) { exit 1 }
         }
 
+        $hasWipeFlag = $PSBoundParameters.ContainsKey("SafeToWipe")
+        $wipeVal = [bool]$SafeToWipe
+        $wipeTargetEntry = "$manifestVal\*"
+
         if ($DryRun) {
             Write-Host "  [DRY-RUN] Would set User Env '$Name' = '$normVal' (manifest: '$manifestVal')." -ForegroundColor DarkCyan
+            if ($hasWipeFlag -and ($normVal -match "^[A-Za-z]:\\")) {
+                if ($wipeVal) { Write-Host "  [DRY-RUN] Would add '$wipeTargetEntry' to cleanup.wipe_targets." -ForegroundColor DarkCyan }
+                else { Write-Host "  [DRY-RUN] Would remove '$wipeTargetEntry' from cleanup.wipe_targets (if present)." -ForegroundColor DarkCyan }
+            }
         } else {
             Backup-EnvironmentState -ManifestPath $mp
             $m.env_vars | Add-Member -NotePropertyName $Name -NotePropertyValue $manifestVal -Force
+            if ($hasWipeFlag) {
+                if ($normVal -notmatch "^[A-Za-z]:\\") {
+                    Write-Host "  [WARN] -SafeToWipe ignored because '$Name' value is not a directory path." -ForegroundColor DarkYellow
+                } elseif ($wipeVal) {
+                    $existsWt = @($m.cleanup.wipe_targets | Where-Object {
+                        (Normalize-PathString ((Expand-EnvPath $_ -Volumes $m.volumes) -replace '\\\*$', '')).ToLower() -eq $normVal.ToLower()
+                    }).Count -gt 0
+                    if (-not $existsWt) {
+                        $m.cleanup.wipe_targets += $wipeTargetEntry
+                        Write-Host "  [CLEANUP] Added to wipe_targets: $wipeTargetEntry" -ForegroundColor Green
+                    }
+                } else {
+                    $filteredWt = @($m.cleanup.wipe_targets | Where-Object {
+                        (Normalize-PathString ((Expand-EnvPath $_ -Volumes $m.volumes) -replace '\\\*$', '')).ToLower() -ne $normVal.ToLower()
+                    })
+                    if ($filteredWt.Count -lt $m.cleanup.wipe_targets.Count) {
+                        $m.cleanup.wipe_targets = $filteredWt
+                        Write-Host "  [CLEANUP] Removed from wipe_targets: $wipeTargetEntry" -ForegroundColor DarkYellow
+                    }
+                }
+            }
             Save-Manifest -Data $m -Path $mp
             [Environment]::SetEnvironmentVariable($Name, $normVal, "User")
             Write-Host "  [ENV] Set: $Name = $normVal" -ForegroundColor Green
@@ -291,7 +320,15 @@ switch ($Command) {
         } else {
             Backup-EnvironmentState -ManifestPath $mp
             if ($inManifest) {
+                $oldManifestVal = [string]$m.env_vars.PSObject.Properties[$Name].Value
                 $m.env_vars.PSObject.Properties.Remove($Name)
+                $expOld = Expand-EnvPath $oldManifestVal -Volumes $m.volumes
+                if ($expOld -match "^[A-Za-z]:\\" -and $m.cleanup.wipe_targets.Count -gt 0) {
+                    $normOld = (Normalize-PathString $expOld).ToLower()
+                    $m.cleanup.wipe_targets = @($m.cleanup.wipe_targets | Where-Object {
+                        (Normalize-PathString ((Expand-EnvPath $_ -Volumes $m.volumes) -replace '\\\*$', '')).ToLower() -ne $normOld
+                    })
+                }
                 Save-Manifest -Data $m -Path $mp
                 Write-Host "  [MANIFEST] Removed from env_vars: $Name" -ForegroundColor Green
             }
@@ -474,8 +511,8 @@ Commands:
                 Move directory, create Junction, and register in manifest
   set-link    -Name <id1,id2,...> -SafeToWipe:`$true|`$false [-DryRun]
                 Toggle safe_to_wipe flag for one or more links
-  add-env     -Name <VAR> -Value <VAL> [-NoMigrate] [-DryRun]
-                Set User EnvVar, migrate old folder if changed, and register in manifest
+  add-env     -Name <VAR> -Value <VAL> [-SafeToWipe[:`$true|`$false]] [-NoMigrate] [-DryRun]
+                Set User EnvVar, migrate old folder if changed, and optionally toggle wipe_targets
   remove-env  -Name <VAR> [-DryRun]
                 Remove User EnvVar from registry and manifest
   add-path    -Path <DIR> [-DryRun]

@@ -25,7 +25,7 @@ description: Manage, audit, sync, clean, and scale the DevDrive environment (Too
 - `envscribe clean [-Yes] [-DryRun]` — Calculate reclaimable size, prompt for confirmation, and wipe `safe_to_wipe` caches.
 - `envscribe add -Name <id> -Type <cache|tool|vault> -Source <path> -Target <path> [-SafeToWipe] [-DryRun]`
 - `envscribe set-link -Name <id1,id2,...> -SafeToWipe:$true|$false [-DryRun]` — Toggle `safe_to_wipe` for existing links.
-- `envscribe add-env -Name <VAR> -Value <path> [-NoMigrate] [-DryRun]` — Sets EnvVar and automatically migrates existing directory if the path changed.
+- `envscribe add-env -Name <VAR> -Value <path> [-SafeToWipe[:$true|$false]] [-NoMigrate] [-DryRun]` — Sets EnvVar, migrates existing directory if changed, and optionally adds/removes it in `cleanup.wipe_targets`.
 - `envscribe remove-env -Name <VAR> [-DryRun]` — Removes EnvVar from registry and `manifest.json`.
 - `envscribe add-path -Path <dir> [-DryRun]` — Adds directory to User PATH and `path_entries`.
 - `envscribe remove-path -Path <dir> [-DryRun]` — Removes directory from User PATH and `path_entries`.
