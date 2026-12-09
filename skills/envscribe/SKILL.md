@@ -15,6 +15,7 @@ description: Manage, audit, sync, clean, and scale the DevDrive environment (Too
    - Personal backups -> `Vault` (separate from DevDrive if possible)
    - Configs, chat history, auth state -> Keep on `System (C:\)`
 5. **Prefer native Environment Variables** over Directory Junctions whenever supported.
+6. **Keep manifests portable:** `manifest.json` supports `%USERPROFILE%`, `%LOCALAPPDATA%`, `%APPDATA%`, `%DEVDRIVE%`, `%VAULT%`, and `audit.ignore_paths` to silence intentional folders on `C:\`.
 
 ## CLI Interface (`envscribe`)
 - `envscribe init [-Scaffold <Drive>]` — Scan current OS and generate initial `manifest.json` without modifying files.

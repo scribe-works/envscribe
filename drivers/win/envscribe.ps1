@@ -32,9 +32,9 @@ $LibDir = Join-Path $PSScriptRoot "lib"
 . (Join-Path $LibDir "Audit.ps1")
 
 function Invoke-ApplyLink {
-    param($Link, [switch]$DryRun)
-    $src = Expand-EnvPath $Link.source
-    $dst = Expand-EnvPath $Link.target
+    param($Link, $Volumes = $null, [switch]$DryRun)
+    $src = Expand-EnvPath $Link.source -Volumes $Volumes
+    $dst = Expand-EnvPath $Link.target -Volumes $Volumes
     $res = New-JunctionSafe -Source $src -Target $dst -LinkName $Link.name -DryRun:$DryRun
     if ($res -eq "CREATED") {
         Write-Host "  [LINK] Applied ($($Link.name)): $src -> $dst" -ForegroundColor Green
@@ -69,22 +69,26 @@ switch ($Command) {
 
         if (-not $Only) {
             foreach ($dir in $m.base_directories) {
-                if (-not (Test-Path -LiteralPath $dir)) {
-                    if ($DryRun) { Write-Host "  [DRY-RUN] Create dir: $dir" -ForegroundColor DarkCyan }
+                $expDir = Expand-EnvPath $dir -Volumes $m.volumes
+                if (-not (Test-Path -LiteralPath $expDir)) {
+                    if ($DryRun) { Write-Host "  [DRY-RUN] Create dir: $expDir" -ForegroundColor DarkCyan }
                     else {
-                        New-Item -ItemType Directory -Path $dir -Force | Out-Null
-                        Write-Host "  [DIR] Created: $dir" -ForegroundColor Green
+                        New-Item -ItemType Directory -Path $expDir -Force | Out-Null
+                        Write-Host "  [DIR] Created: $expDir" -ForegroundColor Green
                     }
                 }
             }
 
             foreach ($prop in $m.env_vars.PSObject.Properties) {
                 $cur = [Environment]::GetEnvironmentVariable($prop.Name, "User")
-                if ($cur -ne $prop.Value) {
-                    if ($DryRun) { Write-Host "  [DRY-RUN] Set Env $($prop.Name) = $($prop.Value)" -ForegroundColor DarkCyan }
+                $expVal = Expand-EnvPath $prop.Value -Volumes $m.volumes
+                $normCur = if ($cur -and $cur -match "^[A-Za-z]:\\") { Normalize-PathString $cur } else { $cur }
+                $normExp = if ($expVal -and $expVal -match "^[A-Za-z]:\\") { Normalize-PathString $expVal } else { $expVal }
+                if ($normCur -ne $normExp) {
+                    if ($DryRun) { Write-Host "  [DRY-RUN] Set Env $($prop.Name) = $expVal" -ForegroundColor DarkCyan }
                     else {
-                        [Environment]::SetEnvironmentVariable($prop.Name, $prop.Value, "User")
-                        Write-Host "  [ENV] Set: $($prop.Name) = $($prop.Value)" -ForegroundColor Green
+                        [Environment]::SetEnvironmentVariable($prop.Name, $expVal, "User")
+                        Write-Host "  [ENV] Set: $($prop.Name) = $expVal" -ForegroundColor Green
                     }
                 }
             }
@@ -92,16 +96,18 @@ switch ($Command) {
             $rawPath = [Environment]::GetEnvironmentVariable("Path", "User")
             $pathList = @()
             if ($rawPath) { $pathList = $rawPath -split ";" | Where-Object { $_ -ne "" } }
-            $normList = $pathList | ForEach-Object { $_.TrimEnd('\').ToLower() }
+            $normList = $pathList | ForEach-Object { (Normalize-PathString $_).ToLower() }
             $updated = $false
             foreach ($p in $m.path_entries) {
-                if ($normList -notcontains $p.TrimEnd('\').ToLower()) {
-                    if ($DryRun) { Write-Host "  [DRY-RUN] Add to PATH: $p" -ForegroundColor DarkCyan }
+                $expP = Expand-EnvPath $p -Volumes $m.volumes
+                $normP = (Normalize-PathString $expP).ToLower()
+                if ($normList -notcontains $normP) {
+                    if ($DryRun) { Write-Host "  [DRY-RUN] Add to PATH: $expP" -ForegroundColor DarkCyan }
                     else {
-                        $pathList += $p
-                        $normList += $p.TrimEnd('\').ToLower()
+                        $pathList += $expP
+                        $normList += $normP
                         $updated = $true
-                        Write-Host "  [PATH] Added: $p" -ForegroundColor Green
+                        Write-Host "  [PATH] Added: $expP" -ForegroundColor Green
                     }
                 }
             }
@@ -116,7 +122,7 @@ switch ($Command) {
             exit 1
         }
         foreach ($link in $linksToProcess) {
-            Invoke-ApplyLink -Link $link -DryRun:$DryRun
+            Invoke-ApplyLink -Link $link -Volumes $m.volumes -DryRun:$DryRun
         }
     }
 
@@ -130,16 +136,16 @@ switch ($Command) {
 
         foreach ($l in $m.links) {
             if ($l.safe_to_wipe -eq $true) {
-                $dir = (Expand-EnvPath $l.target).TrimEnd('\')
-                if (-not $seenDirs.ContainsKey($dir.ToLower())) {
+                $dir = Normalize-PathString (Expand-EnvPath $l.target -Volumes $m.volumes)
+                if ($dir -and -not $seenDirs.ContainsKey($dir.ToLower())) {
                     $seenDirs[$dir.ToLower()] = $true
                     $targets += [PSCustomObject]@{ Label = $l.name; Dir = $dir }
                 }
             }
         }
         foreach ($wt in $m.cleanup.wipe_targets) {
-            $dir = (Expand-EnvPath $wt) -replace '\\\*$', ''
-            $dir = $dir.TrimEnd('\')
+            $dir = (Expand-EnvPath $wt -Volumes $m.volumes) -replace '\\\*$', ''
+            $dir = Normalize-PathString $dir
             if ($dir -and -not $seenDirs.ContainsKey($dir.ToLower())) {
                 $seenDirs[$dir.ToLower()] = $true
                 $targets += [PSCustomObject]@{ Label = "wipe_target"; Dir = $dir }
@@ -169,17 +175,17 @@ switch ($Command) {
         }
         $totalStr = if ($totalBytes -ge 1GB) { "$([math]::Round($totalBytes / 1GB, 2)) GB" } else { "$([math]::Round($totalBytes / 1MB, 1)) MB" }
         Write-Host "`nTotal reclaimable: $totalStr" -ForegroundColor Cyan
+        foreach ($cmd in $m.cleanup.commands) {
+            Write-Host "  [CMD] $cmd" -ForegroundColor DarkYellow
+        }
 
         if ($DryRun) {
-            foreach ($cmd in $m.cleanup.commands) {
-                Write-Host "  [DRY-RUN] Would exec: $cmd" -ForegroundColor DarkCyan
-            }
-            Write-Host "[DRY-RUN] No files were deleted." -ForegroundColor DarkCyan
+            Write-Host "[DRY-RUN] No files were deleted and no commands executed." -ForegroundColor DarkCyan
             break
         }
 
-        if ($nonEmpty.Count -gt 0 -and -not $Yes) {
-            $ans = Read-Host "Proceed with cleanup of $totalStr? [y/N]"
+        if (($nonEmpty.Count -gt 0 -or $m.cleanup.commands.Count -gt 0) -and -not $Yes) {
+            $ans = Read-Host "Proceed with cleanup? [y/N]"
             if ($ans -notin @("y", "Y", "yes", "YES")) {
                 Write-Host "[ABORTED] Cleanup cancelled." -ForegroundColor Yellow
                 break
@@ -212,21 +218,18 @@ switch ($Command) {
         $newLink = [PSCustomObject]@{
             name         = $Name
             category     = $Type
-            source       = Contract-EnvPath $Source
-            target       = $Target
+            source       = Contract-EnvPath (Normalize-PathString $Source) -Volumes $m.volumes
+            target       = Contract-EnvPath (Normalize-PathString $Target) -Volumes $m.volumes
             safe_to_wipe = [bool]$SafeToWipe
             status       = "active"
         }
         if (-not $DryRun) {
             $m.links += $newLink
-            if ($SafeToWipe -and ($Type -eq "cache")) {
-                $m.cleanup.wipe_targets += "$Target\*"
-            }
             Save-Manifest -Data $m -Path $mp
         } else {
             Write-Host "  [DRY-RUN] Would register link '$Name' in manifest." -ForegroundColor DarkCyan
         }
-        Invoke-ApplyLink -Link $newLink -DryRun:$DryRun
+        Invoke-ApplyLink -Link $newLink -Volumes $m.volumes -DryRun:$DryRun
     }
 
     "add-env" {
@@ -237,31 +240,35 @@ switch ($Command) {
         $mp = Resolve-ManifestPath -ExplicitPath $OutPath
         $m = Load-Manifest -Path $mp
 
+        $expandedVal = Expand-EnvPath $Value -Volumes $m.volumes
+        $normVal = if ($expandedVal -match "^[A-Za-z]:\\") { Normalize-PathString $expandedVal } else { $expandedVal }
+        $manifestVal = if ($normVal -match "^[A-Za-z]:\\") { Contract-EnvPath $normVal -Volumes $m.volumes } else { $normVal }
+
         $oldVal = [Environment]::GetEnvironmentVariable($Name, "User")
         if (-not $oldVal -and $m.env_vars.PSObject.Properties[$Name]) {
-            $oldVal = [string]$m.env_vars.PSObject.Properties[$Name].Value
+            $oldVal = Expand-EnvPath ([string]$m.env_vars.PSObject.Properties[$Name].Value) -Volumes $m.volumes
         }
 
-        if (-not $NoMigrate -and $oldVal -and ($oldVal.TrimEnd('\') -ine $Value.TrimEnd('\')) -and ($oldVal.Length -gt 3) -and (Test-Path -LiteralPath $oldVal -PathType Container)) {
+        if (-not $NoMigrate -and $oldVal -and ((Normalize-PathString $oldVal) -ine $normVal) -and ($oldVal.Length -gt 3) -and (Test-Path -LiteralPath $oldVal -PathType Container)) {
             if (Test-DirectoryLocked $oldVal) {
                 $hint = Get-LockHint -Path $oldVal -LinkName $Name
                 Write-Host "  [BLOCKED] '$oldVal' is locked by a running process." -ForegroundColor Red
                 Write-Host "    -> Action: $hint" -ForegroundColor Yellow
                 exit 1
             }
-            Write-Host "  [MIGRATE] Moving directory '$oldVal' -> '$Value'..." -ForegroundColor Cyan
-            $moved = Move-DirectorySafe -Source $oldVal -Target $Value -DryRun:$DryRun
+            Write-Host "  [MIGRATE] Moving directory '$oldVal' -> '$normVal'..." -ForegroundColor Cyan
+            $moved = Move-DirectorySafe -Source $oldVal -Target $normVal -DryRun:$DryRun
             if (-not $moved) { exit 1 }
         }
 
         if ($DryRun) {
-            Write-Host "  [DRY-RUN] Would set User Env '$Name' = '$Value' and save manifest." -ForegroundColor DarkCyan
+            Write-Host "  [DRY-RUN] Would set User Env '$Name' = '$normVal' (manifest: '$manifestVal')." -ForegroundColor DarkCyan
         } else {
             Backup-EnvironmentState -ManifestPath $mp
-            $m.env_vars | Add-Member -NotePropertyName $Name -NotePropertyValue $Value -Force
+            $m.env_vars | Add-Member -NotePropertyName $Name -NotePropertyValue $manifestVal -Force
             Save-Manifest -Data $m -Path $mp
-            [Environment]::SetEnvironmentVariable($Name, $Value, "User")
-            Write-Host "  [ENV] Set: $Name = $Value" -ForegroundColor Green
+            [Environment]::SetEnvironmentVariable($Name, $normVal, "User")
+            Write-Host "  [ENV] Set: $Name = $normVal" -ForegroundColor Green
         }
     }
 
@@ -304,29 +311,31 @@ switch ($Command) {
         }
         $mp = Resolve-ManifestPath -ExplicitPath $OutPath
         $m = Load-Manifest -Path $mp
-        $normP = $p.TrimEnd('\').ToLower()
+        $expP = Normalize-PathString (Expand-EnvPath $p -Volumes $m.volumes)
+        $normP = $expP.ToLower()
+        $manifestP = Contract-EnvPath $expP -Volumes $m.volumes
 
-        $inManifest = @($m.path_entries | ForEach-Object { $_.TrimEnd('\').ToLower() }) -contains $normP
+        $inManifest = @($m.path_entries | ForEach-Object { (Normalize-PathString (Expand-EnvPath $_ -Volumes $m.volumes)).ToLower() }) -contains $normP
         $rawPath = [Environment]::GetEnvironmentVariable("Path", "User")
         $sysList = if ($rawPath) { @($rawPath -split ";" | Where-Object { $_ -ne "" }) } else { @() }
-        $inSys = @($sysList | ForEach-Object { $_.TrimEnd('\').ToLower() }) -contains $normP
+        $inSys = @($sysList | ForEach-Object { (Normalize-PathString $_).ToLower() }) -contains $normP
 
         if ($inManifest -and $inSys) {
-            Write-Host "  [OK] '$p' is already in manifest and User PATH." -ForegroundColor DarkGray
+            Write-Host "  [OK] '$expP' is already in manifest and User PATH." -ForegroundColor DarkGray
         } elseif ($DryRun) {
-            if (-not $inManifest) { Write-Host "  [DRY-RUN] Would add '$p' to manifest path_entries." -ForegroundColor DarkCyan }
-            if (-not $inSys) { Write-Host "  [DRY-RUN] Would add '$p' to User PATH." -ForegroundColor DarkCyan }
+            if (-not $inManifest) { Write-Host "  [DRY-RUN] Would add '$manifestP' to manifest path_entries." -ForegroundColor DarkCyan }
+            if (-not $inSys) { Write-Host "  [DRY-RUN] Would add '$expP' to User PATH." -ForegroundColor DarkCyan }
         } else {
             Backup-EnvironmentState -ManifestPath $mp
             if (-not $inManifest) {
-                $m.path_entries += $p
+                $m.path_entries += $manifestP
                 Save-Manifest -Data $m -Path $mp
-                Write-Host "  [MANIFEST] Added to path_entries: $p" -ForegroundColor Green
+                Write-Host "  [MANIFEST] Added to path_entries: $manifestP" -ForegroundColor Green
             }
             if (-not $inSys) {
-                $sysList += $p
+                $sysList += $expP
                 [Environment]::SetEnvironmentVariable("Path", ($sysList -join ";"), "User")
-                Write-Host "  [PATH] Added to User PATH: $p" -ForegroundColor Green
+                Write-Host "  [PATH] Added to User PATH: $expP" -ForegroundColor Green
             }
         }
     }
@@ -339,29 +348,30 @@ switch ($Command) {
         }
         $mp = Resolve-ManifestPath -ExplicitPath $OutPath
         $m = Load-Manifest -Path $mp
-        $normP = $p.TrimEnd('\').ToLower()
+        $expP = Normalize-PathString (Expand-EnvPath $p -Volumes $m.volumes)
+        $normP = $expP.ToLower()
 
-        $inManifest = @($m.path_entries | ForEach-Object { $_.TrimEnd('\').ToLower() }) -contains $normP
+        $inManifest = @($m.path_entries | ForEach-Object { (Normalize-PathString (Expand-EnvPath $_ -Volumes $m.volumes)).ToLower() }) -contains $normP
         $rawPath = [Environment]::GetEnvironmentVariable("Path", "User")
         $sysList = if ($rawPath) { @($rawPath -split ";" | Where-Object { $_ -ne "" }) } else { @() }
-        $inSys = @($sysList | ForEach-Object { $_.TrimEnd('\').ToLower() }) -contains $normP
+        $inSys = @($sysList | ForEach-Object { (Normalize-PathString $_).ToLower() }) -contains $normP
 
         if (-not $inManifest -and -not $inSys) {
-            Write-Host "  [OK] '$p' not found in manifest or User PATH." -ForegroundColor DarkGray
+            Write-Host "  [OK] '$expP' not found in manifest or User PATH." -ForegroundColor DarkGray
         } elseif ($DryRun) {
-            if ($inManifest) { Write-Host "  [DRY-RUN] Would remove '$p' from manifest path_entries." -ForegroundColor DarkCyan }
-            if ($inSys) { Write-Host "  [DRY-RUN] Would remove '$p' from User PATH." -ForegroundColor DarkCyan }
+            if ($inManifest) { Write-Host "  [DRY-RUN] Would remove '$expP' from manifest path_entries." -ForegroundColor DarkCyan }
+            if ($inSys) { Write-Host "  [DRY-RUN] Would remove '$expP' from User PATH." -ForegroundColor DarkCyan }
         } else {
             Backup-EnvironmentState -ManifestPath $mp
             if ($inManifest) {
-                $m.path_entries = @($m.path_entries | Where-Object { $_.TrimEnd('\').ToLower() -ne $normP })
+                $m.path_entries = @($m.path_entries | Where-Object { (Normalize-PathString (Expand-EnvPath $_ -Volumes $m.volumes)).ToLower() -ne $normP })
                 Save-Manifest -Data $m -Path $mp
-                Write-Host "  [MANIFEST] Removed from path_entries: $p" -ForegroundColor Green
+                Write-Host "  [MANIFEST] Removed from path_entries: $expP" -ForegroundColor Green
             }
             if ($inSys) {
-                $newSys = @($sysList | Where-Object { $_.TrimEnd('\').ToLower() -ne $normP })
+                $newSys = @($sysList | Where-Object { (Normalize-PathString $_).ToLower() -ne $normP })
                 [Environment]::SetEnvironmentVariable("Path", ($newSys -join ";"), "User")
-                Write-Host "  [PATH] Removed from User PATH: $p" -ForegroundColor Green
+                Write-Host "  [PATH] Removed from User PATH: $expP" -ForegroundColor Green
             }
         }
     }
@@ -388,6 +398,17 @@ switch ($Command) {
             } else {
                 $link.safe_to_wipe = $flagVal
                 Write-Host "  [SET] $($n): safe_to_wipe = $flagVal" -ForegroundColor Green
+                if (-not $flagVal -and $m.cleanup.wipe_targets.Count -gt 0) {
+                    $normTgt = (Normalize-PathString (Expand-EnvPath $link.target -Volumes $m.volumes)).ToLower()
+                    $filtered = @($m.cleanup.wipe_targets | Where-Object {
+                        $wtDir = (Normalize-PathString ((Expand-EnvPath $_ -Volumes $m.volumes) -replace '\\\*$', '')).ToLower()
+                        $wtDir -ne $normTgt
+                    })
+                    if ($filtered.Count -lt $m.cleanup.wipe_targets.Count) {
+                        $m.cleanup.wipe_targets = $filtered
+                        Write-Host "  [CLEANUP] Removed '$($link.target)' from wipe_targets." -ForegroundColor DarkYellow
+                    }
+                }
                 $updated++
             }
         }
@@ -409,8 +430,8 @@ switch ($Command) {
             exit 1
         }
         if ($Restore) {
-            $src = Expand-EnvPath $targetLink.source
-            $dst = Expand-EnvPath $targetLink.target
+            $src = Expand-EnvPath $targetLink.source -Volumes $m.volumes
+            $dst = Expand-EnvPath $targetLink.target -Volumes $m.volumes
             if ($DryRun) {
                 Write-Host "  [DRY-RUN] Remove junction '$src' and move files back from '$dst'" -ForegroundColor DarkCyan
             } else {
@@ -419,6 +440,13 @@ switch ($Command) {
             }
         }
         if (-not $DryRun) {
+            $normTgt = (Normalize-PathString (Expand-EnvPath $targetLink.target -Volumes $m.volumes)).ToLower()
+            if ($m.cleanup.wipe_targets.Count -gt 0) {
+                $m.cleanup.wipe_targets = @($m.cleanup.wipe_targets | Where-Object {
+                    $wtDir = (Normalize-PathString ((Expand-EnvPath $_ -Volumes $m.volumes) -replace '\\\*$', '')).ToLower()
+                    $wtDir -ne $normTgt
+                })
+            }
             $m.links = @($m.links | Where-Object { $_.name -ne $Name })
             Save-Manifest -Data $m -Path $mp
             Write-Host "  [REMOVED] '$Name' removed from manifest." -ForegroundColor Green

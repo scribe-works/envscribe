@@ -100,7 +100,7 @@ function New-JunctionSafe {
     )
     if (Test-IsReparsePoint $Source) {
         $currentTarget = Get-ReparseTarget $Source
-        if ($currentTarget -and ($currentTarget.TrimEnd('\') -ieq $Target.TrimEnd('\'))) {
+        if ($currentTarget -and ((Normalize-PathString $currentTarget) -ieq (Normalize-PathString $Target))) {
             if (Test-Path -LiteralPath $Target) {
                 return "ALREADY_OK"
             }

@@ -15,12 +15,15 @@ function Invoke-EnvscribeAudit {
     Write-Host "`n[1] Environment Variables:" -ForegroundColor Cyan
     foreach ($prop in $m.env_vars.PSObject.Properties) {
         $actual = [Environment]::GetEnvironmentVariable($prop.Name, "User")
-        if ($actual -eq $prop.Value) {
+        $expected = Expand-EnvPath $prop.Value -Volumes $m.volumes
+        $normActual = if ($actual -and $actual -match "^[A-Za-z]:\\") { Normalize-PathString $actual } else { $actual }
+        $normExpected = if ($expected -and $expected -match "^[A-Za-z]:\\") { Normalize-PathString $expected } else { $expected }
+        if ($normActual -eq $normExpected) {
             Write-Host "  [OK] $($prop.Name) = $actual" -ForegroundColor Green
         } elseif (-not $actual) {
-            Write-Host "  [MISSING] $($prop.Name) (expected '$($prop.Value)')" -ForegroundColor Red
+            Write-Host "  [MISSING] $($prop.Name) (expected '$expected')" -ForegroundColor Red
         } else {
-            Write-Host "  [DRIFT] $($prop.Name): expected '$($prop.Value)', actual '$actual'" -ForegroundColor Red
+            Write-Host "  [DRIFT] $($prop.Name): expected '$expected', actual '$actual'" -ForegroundColor Red
         }
     }
 
@@ -28,13 +31,14 @@ function Invoke-EnvscribeAudit {
     $rawPath = [Environment]::GetEnvironmentVariable("Path", "User")
     $userPathNorm = @()
     if ($rawPath) {
-        $userPathNorm = $rawPath -split ";" | Where-Object { $_ -ne "" } | ForEach-Object { $_.TrimEnd('\').ToLower() }
+        $userPathNorm = $rawPath -split ";" | Where-Object { $_ -ne "" } | ForEach-Object { (Normalize-PathString $_).ToLower() }
     }
     foreach ($p in ($m.path_entries | Sort-Object)) {
-        if ($userPathNorm -contains $p.TrimEnd('\').ToLower()) {
-            Write-Host "  [OK] $p" -ForegroundColor Green
+        $expP = Expand-EnvPath $p -Volumes $m.volumes
+        if ($userPathNorm -contains (Normalize-PathString $expP).ToLower()) {
+            Write-Host "  [OK] $expP" -ForegroundColor Green
         } else {
-            Write-Host "  [MISSING] $p" -ForegroundColor Red
+            Write-Host "  [MISSING] $expP" -ForegroundColor Red
         }
     }
 
@@ -45,13 +49,13 @@ function Invoke-EnvscribeAudit {
         if (-not $group) { continue }
         Write-Host "  [$($cat.ToUpper())] ($($group.Count)):" -ForegroundColor Gray
         foreach ($link in ($group.Group | Sort-Object -Property name)) {
-            $src = Expand-EnvPath $link.source
-            $tgt = Expand-EnvPath $link.target
+            $src = Expand-EnvPath $link.source -Volumes $m.volumes
+            $tgt = Expand-EnvPath $link.target -Volumes $m.volumes
             if (Test-IsReparsePoint $src) {
                 $actualTgt = Get-ReparseTarget $src
                 if (-not (Test-Path -LiteralPath $tgt)) {
                     Write-Host "    [BROKEN] $($link.name): target missing '$tgt'" -ForegroundColor Red
-                } elseif ($actualTgt -and ($actualTgt.TrimEnd('\') -ine $tgt.TrimEnd('\'))) {
+                } elseif ($actualTgt -and ((Normalize-PathString $actualTgt) -ine (Normalize-PathString $tgt))) {
                     Write-Host "    [DRIFT] $($link.name): points to '$actualTgt', expected '$tgt'" -ForegroundColor Red
                 } else {
                     Write-Host "    [OK] $($link.name): $src -> $tgt" -ForegroundColor Green
@@ -67,25 +71,37 @@ function Invoke-EnvscribeAudit {
     Write-Host "`n[4] Semantic Checks:" -ForegroundColor Cyan
     $warnings = 0
     $pipx = $m.env_vars.PSObject.Properties["PIPX_HOME"]
-    if ($pipx -and ($pipx.Value -match "\\Cache\\")) {
-        Write-Host "  [WARN] PIPX_HOME points to Cache ('$($pipx.Value)'). Installed CLI tools belong in Tools." -ForegroundColor DarkYellow
-        $warnings++
+    if ($pipx) {
+        $pipxVal = Expand-EnvPath $pipx.Value -Volumes $m.volumes
+        if ($pipxVal -match "\\Cache\\") {
+            Write-Host "  [WARN] PIPX_HOME points to Cache ('$pipxVal'). Installed CLI tools belong in Tools." -ForegroundColor DarkYellow
+            $warnings++
+        }
     }
     $npmPrefix = $m.env_vars.PSObject.Properties["NPM_CONFIG_PREFIX"]
-    if ($npmPrefix -and ($userPathNorm -notcontains $npmPrefix.Value.TrimEnd('\').ToLower())) {
-        Write-Host "  [WARN] NPM_CONFIG_PREFIX ('$($npmPrefix.Value)') is not in User PATH." -ForegroundColor DarkYellow
-        $warnings++
+    if ($npmPrefix) {
+        $npmVal = Normalize-PathString (Expand-EnvPath $npmPrefix.Value -Volumes $m.volumes)
+        if ($userPathNorm -notcontains $npmVal.ToLower()) {
+            Write-Host "  [WARN] NPM_CONFIG_PREFIX ('$npmVal') is not in User PATH." -ForegroundColor DarkYellow
+            $warnings++
+        }
     }
     if ($warnings -eq 0) {
         Write-Host "  [OK] No semantic issues detected." -ForegroundColor Green
     }
 
     Write-Host "`n[5] Heavy unmanaged folders on C:\ (> 500 MB):" -ForegroundColor Cyan
+    $ignoredNorm = @($m.audit.ignore_paths | ForEach-Object { (Normalize-PathString (Expand-EnvPath $_ -Volumes $m.volumes)).ToLower() })
+    $skippedCount = 0
     $scanRoots = @($env:USERPROFILE, $env:APPDATA, $env:LOCALAPPDATA) | Select-Object -Unique
     $heavyFolders = @()
     foreach ($root in $scanRoots) {
         Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object {
             if ($root -ieq $env:USERPROFILE -and $_.Name -ieq "AppData") { return }
+            if ($ignoredNorm -contains (Normalize-PathString $_.FullName).ToLower()) {
+                $skippedCount++
+                return
+            }
             if (-not ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
                 $sum = (Get-ChildItem -LiteralPath $_.FullName -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
                 if ($sum -gt 500MB) {
@@ -104,5 +120,8 @@ function Invoke-EnvscribeAudit {
         $heavyFolders | Sort-Object -Property SizeBytes -Descending | ForEach-Object {
             Write-Host "  [WARN] $($_.SizeGB) GB : $($_.Path)" -ForegroundColor DarkYellow
         }
+    }
+    if ($skippedCount -gt 0) {
+        Write-Host "  [INFO] Skipped $skippedCount ignored path(s)." -ForegroundColor DarkGray
     }
 }

@@ -47,6 +47,12 @@
         "wipe_targets": { "type": "array", "items": { "type": "string" } },
         "commands": { "type": "array", "items": { "type": "string" } }
       }
+    },
+    "audit": {
+      "type": "object",
+      "properties": {
+        "ignore_paths": { "type": "array", "items": { "type": "string" } }
+      }
     }
   }
 }

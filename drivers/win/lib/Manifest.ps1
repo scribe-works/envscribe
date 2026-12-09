@@ -23,14 +23,42 @@ function Resolve-ManifestPath {
     return $mp
 }
 
-function Expand-EnvPath {
+function Normalize-PathString {
     param([string]$PathStr)
+    if ([string]::IsNullOrWhiteSpace($PathStr)) { return $PathStr }
+    $p = $PathStr.Trim()
+    $isUnc = $p.StartsWith("\\")
+    $body = if ($isUnc) { $p.Substring(2) } else { $p }
+    $body = $body -replace '\\{2,}', '\'
+    $res = if ($isUnc) { "\\" + $body } else { $body }
+    return $res.TrimEnd('\')
+}
+
+function Expand-EnvPath {
+    param(
+        [string]$PathStr,
+        $Volumes = $null
+    )
     if (-not $PathStr) { return $PathStr }
-    return [Environment]::ExpandEnvironmentVariables($PathStr)
+    $p = $PathStr
+    if ($Volumes) {
+        if ($Volumes.dev_drive) {
+            $dd = $Volumes.dev_drive.TrimEnd('\')
+            $p = $p -replace '%DEVDRIVE%', $dd
+        }
+        if ($Volumes.vault) {
+            $vl = $Volumes.vault.TrimEnd('\')
+            $p = $p -replace '%VAULT%', $vl
+        }
+    }
+    return [Environment]::ExpandEnvironmentVariables($p)
 }
 
 function Contract-EnvPath {
-    param([string]$PathStr)
+    param(
+        [string]$PathStr,
+        $Volumes = $null
+    )
     if (-not $PathStr) { return $PathStr }
     $p = $PathStr
     # Order matters: check deeper AppData folders before USERPROFILE
@@ -41,7 +69,23 @@ function Contract-EnvPath {
     )
     foreach ($r in $replacements) {
         if ($r.Val -and $p.StartsWith($r.Val, [System.StringComparison]::OrdinalIgnoreCase)) {
-            return $r.Env + $p.Substring($r.Val.Length)
+            $rest = $p.Substring($r.Val.Length)
+            if ($rest -eq "" -or $rest.StartsWith("\")) {
+                return $r.Env + $rest
+            }
+        }
+    }
+    if ($Volumes) {
+        $volMap = @()
+        if ($Volumes.dev_drive) { $volMap += @{ Env = "%DEVDRIVE%"; Val = $Volumes.dev_drive.TrimEnd('\') } }
+        if ($Volumes.vault)     { $volMap += @{ Env = "%VAULT%";    Val = $Volumes.vault.TrimEnd('\') } }
+        foreach ($v in $volMap) {
+            if ($v.Val -and $p.StartsWith($v.Val, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $rest = $p.Substring($v.Val.Length)
+                if ($rest -eq "" -or $rest.StartsWith("\")) {
+                    return $v.Env + $rest
+                }
+            }
         }
     }
     return $p
@@ -63,11 +107,18 @@ function Load-Manifest {
     if (-not $data.cleanup) {
         $data | Add-Member -NotePropertyName "cleanup" -NotePropertyValue ([PSCustomObject]@{ wipe_targets = @(); commands = @() }) -Force
     }
+    if (-not $data.audit) {
+        $data | Add-Member -NotePropertyName "audit" -NotePropertyValue ([PSCustomObject]@{ ignore_paths = @() }) -Force
+    }
+    if (-not $data.audit.ignore_paths) {
+        $data.audit | Add-Member -NotePropertyName "ignore_paths" -NotePropertyValue @() -Force
+    }
     $data.base_directories = @($data.base_directories)
     $data.path_entries = @($data.path_entries)
     $data.links = @($data.links)
     $data.cleanup.wipe_targets = @($data.cleanup.wipe_targets)
     $data.cleanup.commands = @($data.cleanup.commands)
+    $data.audit.ignore_paths = @($data.audit.ignore_paths)
     return $data
 }
 

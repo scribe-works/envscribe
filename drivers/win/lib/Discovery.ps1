@@ -166,17 +166,34 @@ function Invoke-EnvscribeInit {
         $volumesObj["vault"] = $detectedVault
     }
 
+    $contractedBaseDirs = @($baseDirs | ForEach-Object { Contract-EnvPath $_ -Volumes $volumesObj })
+    $contractedEnv = [ordered]@{}
+    foreach ($prop in $scan.env_vars.PSObject.Properties) {
+        $val = [string]$prop.Value
+        if ($val -match "^[A-Za-z]:\\") {
+            $val = Contract-EnvPath (Normalize-PathString $val) -Volumes $volumesObj
+        }
+        $contractedEnv[$prop.Name] = $val
+    }
+    $contractedPaths = @($scan.path_entries | ForEach-Object { Contract-EnvPath (Normalize-PathString $_) -Volumes $volumesObj })
+    foreach ($l in $scan.links) {
+        $l.target = Contract-EnvPath (Normalize-PathString $l.target) -Volumes $volumesObj
+    }
+
     $manifest = [ordered]@{
         schema_version   = "1.0"
         machine_id       = $env:COMPUTERNAME
         volumes          = $volumesObj
-        base_directories = $baseDirs
-        env_vars         = $scan.env_vars
-        path_entries     = $scan.path_entries
+        base_directories = $contractedBaseDirs
+        env_vars         = [PSCustomObject]$contractedEnv
+        path_entries     = $contractedPaths
         links            = $scan.links
         cleanup          = [ordered]@{
             wipe_targets = @()
             commands     = @()
+        }
+        audit            = [ordered]@{
+            ignore_paths = @()
         }
     }
 
@@ -208,11 +225,12 @@ function Invoke-EnvscribeSync {
     # 1. Links
     $existingSources = @{}
     foreach ($l in $m.links) {
-        $existingSources[(Expand-EnvPath $l.source).TrimEnd('\').ToLower()] = $l
+        $existingSources[(Normalize-PathString (Expand-EnvPath $l.source -Volumes $m.volumes)).ToLower()] = $l
     }
     foreach ($found in $scan.links) {
-        $expanded = (Expand-EnvPath $found.source).TrimEnd('\').ToLower()
+        $expanded = (Normalize-PathString (Expand-EnvPath $found.source -Volumes $m.volumes)).ToLower()
         if (-not $existingSources.ContainsKey($expanded)) {
+            $found.target = Contract-EnvPath (Normalize-PathString $found.target) -Volumes $m.volumes
             Write-Host "  [NEW LINK] $($found.source) -> $($found.target) ($($found.category))" -ForegroundColor Green
             if (-not $DryRun) {
                 $m.links += $found
@@ -222,8 +240,8 @@ function Invoke-EnvscribeSync {
     }
     $staleLinkNames = @()
     foreach ($l in $m.links) {
-        $src = Expand-EnvPath $l.source
-        $tgt = Expand-EnvPath $l.target
+        $src = Expand-EnvPath $l.source -Volumes $m.volumes
+        $tgt = Expand-EnvPath $l.target -Volumes $m.volumes
         if (-not (Test-Path -LiteralPath $src) -and -not (Test-Path -LiteralPath $tgt)) {
             if ($Prune) {
                 if ($DryRun) {
@@ -244,18 +262,24 @@ function Invoke-EnvscribeSync {
 
     # 2. EnvVars
     foreach ($prop in $scan.env_vars.PSObject.Properties) {
+        $normScanned = if ($prop.Value -match "^[A-Za-z]:\\") { Normalize-PathString $prop.Value } else { $prop.Value }
+        $contractedScanned = if ($prop.Value -match "^[A-Za-z]:\\") { Contract-EnvPath $normScanned -Volumes $m.volumes } else { $prop.Value }
         $existingProp = $m.env_vars.PSObject.Properties[$prop.Name]
         if (-not $existingProp) {
-            Write-Host "  [NEW ENV] $($prop.Name) = $($prop.Value)" -ForegroundColor Green
+            Write-Host "  [NEW ENV] $($prop.Name) = $contractedScanned" -ForegroundColor Green
             if (-not $DryRun) {
-                $m.env_vars | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $prop.Value -Force
+                $m.env_vars | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $contractedScanned -Force
                 $changed++
             }
-        } elseif ($existingProp.Value -ne $prop.Value) {
-            Write-Host "  [UPDATED ENV] $($prop.Name): '$($existingProp.Value)' -> '$($prop.Value)'" -ForegroundColor Cyan
-            if (-not $DryRun) {
-                $m.env_vars | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $prop.Value -Force
-                $changed++
+        } else {
+            $expandedExisting = Expand-EnvPath $existingProp.Value -Volumes $m.volumes
+            $normExisting = if ($expandedExisting -match "^[A-Za-z]:\\") { Normalize-PathString $expandedExisting } else { $expandedExisting }
+            if ($normExisting -ne $normScanned) {
+                Write-Host "  [UPDATED ENV] $($prop.Name): '$($existingProp.Value)' -> '$contractedScanned'" -ForegroundColor Cyan
+                if (-not $DryRun) {
+                    $m.env_vars | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $contractedScanned -Force
+                    $changed++
+                }
             }
         }
     }
@@ -277,27 +301,30 @@ function Invoke-EnvscribeSync {
     }
 
     # 3. User PATH
-    $manifestPathNorm = @($m.path_entries | ForEach-Object { $_.TrimEnd('\').ToLower() })
-    $sysPathNorm = @($scan.path_entries | ForEach-Object { $_.TrimEnd('\').ToLower() })
+    $manifestPathNorm = @($m.path_entries | ForEach-Object { (Normalize-PathString (Expand-EnvPath $_ -Volumes $m.volumes)).ToLower() })
+    $sysPathNorm = @($scan.path_entries | ForEach-Object { (Normalize-PathString $_).ToLower() })
     foreach ($p in $scan.path_entries) {
-        if ($manifestPathNorm -notcontains $p.TrimEnd('\').ToLower()) {
-            Write-Host "  [NEW PATH] $p" -ForegroundColor Green
+        $normP = (Normalize-PathString $p).ToLower()
+        if ($manifestPathNorm -notcontains $normP) {
+            $contractedP = Contract-EnvPath (Normalize-PathString $p) -Volumes $m.volumes
+            Write-Host "  [NEW PATH] $contractedP" -ForegroundColor Green
             if (-not $DryRun) {
-                $m.path_entries += $p
-                $manifestPathNorm += $p.TrimEnd('\').ToLower()
+                $m.path_entries += $contractedP
+                $manifestPathNorm += $normP
                 $changed++
             }
         }
     }
     $stalePaths = @()
     foreach ($p in $m.path_entries) {
-        if ($sysPathNorm -notcontains $p.TrimEnd('\').ToLower()) {
+        $normP = (Normalize-PathString (Expand-EnvPath $p -Volumes $m.volumes)).ToLower()
+        if ($sysPathNorm -notcontains $normP) {
             if ($Prune) {
                 if ($DryRun) {
                     Write-Host "  [DRY-RUN] Would prune stale path: '$p'" -ForegroundColor DarkCyan
                 } else {
                     Write-Host "  [PRUNED PATH] '$p'" -ForegroundColor DarkYellow
-                    $stalePaths += $p.TrimEnd('\').ToLower()
+                    $stalePaths += $normP
                     $changed++
                 }
             } else {
@@ -306,7 +333,7 @@ function Invoke-EnvscribeSync {
         }
     }
     if ($stalePaths.Count -gt 0 -and -not $DryRun) {
-        $m.path_entries = @($m.path_entries | Where-Object { $stalePaths -notcontains $_.TrimEnd('\').ToLower() })
+        $m.path_entries = @($m.path_entries | Where-Object { $stalePaths -notcontains (Normalize-PathString (Expand-EnvPath $_ -Volumes $m.volumes)).ToLower() })
     }
 
     if ($DryRun) {

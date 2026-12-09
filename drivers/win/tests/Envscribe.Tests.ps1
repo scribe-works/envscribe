@@ -16,7 +16,20 @@ Describe "Envscribe Core Unit Tests" {
         $expanded | Should Be (Join-Path $env:USERPROFILE ".cache")
     }
 
-    It "Save-Manifest and Load-Manifest roundtrip preserves arrays" {
+    It "Normalize-PathString collapses duplicate slashes and trims trailing backslash" {
+        Normalize-PathString "F:\\Cache\\pip\\" | Should Be "F:\Cache\pip"
+        Normalize-PathString "\\server\share\\folder\\" | Should Be "\\server\share\folder"
+    }
+
+    It "Contract-EnvPath and Expand-EnvPath support Volumes tokens" {
+        $vols = [PSCustomObject]@{ dev_drive = "F:"; vault = "E:" }
+        Contract-EnvPath "F:\Cache\pip" -Volumes $vols | Should Be "%DEVDRIVE%\Cache\pip"
+        Contract-EnvPath "E:\iPhoneBackup" -Volumes $vols | Should Be "%VAULT%\iPhoneBackup"
+        Expand-EnvPath "%DEVDRIVE%\Tools\bin" -Volumes $vols | Should Be "F:\Tools\bin"
+        Expand-EnvPath "%VAULT%\iPhoneBackup" -Volumes $vols | Should Be "E:\iPhoneBackup"
+    }
+
+    It "Save-Manifest and Load-Manifest roundtrip preserves arrays and defaults audit.ignore_paths" {
         $tmp = Join-Path $env:TEMP "envscribe_test_manifest.json"
         $data = [ordered]@{
             schema_version   = "1.0"
@@ -31,6 +44,7 @@ Describe "Envscribe Core Unit Tests" {
         $loaded = Load-Manifest -Path $tmp
         $loaded.machine_id | Should Be "TEST-PC"
         $loaded.base_directories.Count | Should Be 1
+        $loaded.audit.ignore_paths.Count | Should Be 0
         Remove-Item $tmp -Force
     }
 }
