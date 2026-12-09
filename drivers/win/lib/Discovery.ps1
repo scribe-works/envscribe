@@ -196,6 +196,7 @@ function Invoke-EnvscribeInit {
 function Invoke-EnvscribeSync {
     param(
         [Parameter(Mandatory)][string]$ManifestPath,
+        [switch]$Prune,
         [switch]$DryRun
     )
     $m = Load-Manifest -Path $ManifestPath
@@ -219,12 +220,26 @@ function Invoke-EnvscribeSync {
             }
         }
     }
+    $staleLinkNames = @()
     foreach ($l in $m.links) {
         $src = Expand-EnvPath $l.source
         $tgt = Expand-EnvPath $l.target
         if (-not (Test-Path -LiteralPath $src) -and -not (Test-Path -LiteralPath $tgt)) {
-            Write-Host "  [STALE LINK] '$($l.name)': neither source ($src) nor target ($tgt) exists." -ForegroundColor DarkYellow
+            if ($Prune) {
+                if ($DryRun) {
+                    Write-Host "  [DRY-RUN] Would prune stale link: '$($l.name)'" -ForegroundColor DarkCyan
+                } else {
+                    Write-Host "  [PRUNED LINK] '$($l.name)'" -ForegroundColor DarkYellow
+                    $staleLinkNames += $l.name
+                    $changed++
+                }
+            } else {
+                Write-Host "  [STALE LINK] '$($l.name)': neither source ($src) nor target ($tgt) exists." -ForegroundColor DarkYellow
+            }
         }
+    }
+    if ($staleLinkNames.Count -gt 0 -and -not $DryRun) {
+        $m.links = @($m.links | Where-Object { $staleLinkNames -notcontains $_.name })
     }
 
     # 2. EnvVars
@@ -244,9 +259,20 @@ function Invoke-EnvscribeSync {
             }
         }
     }
-    foreach ($prop in $m.env_vars.PSObject.Properties) {
-        if (-not [Environment]::GetEnvironmentVariable($prop.Name, "User")) {
-            Write-Host "  [STALE ENV] '$($prop.Name)' is in manifest but missing from User EnvVars." -ForegroundColor DarkYellow
+    $envNames = @($m.env_vars.PSObject.Properties | ForEach-Object { $_.Name })
+    foreach ($eName in $envNames) {
+        if (-not [Environment]::GetEnvironmentVariable($eName, "User")) {
+            if ($Prune) {
+                if ($DryRun) {
+                    Write-Host "  [DRY-RUN] Would prune stale env: '$eName'" -ForegroundColor DarkCyan
+                } else {
+                    Write-Host "  [PRUNED ENV] '$eName'" -ForegroundColor DarkYellow
+                    $m.env_vars.PSObject.Properties.Remove($eName)
+                    $changed++
+                }
+            } else {
+                Write-Host "  [STALE ENV] '$eName' is in manifest but missing from User EnvVars." -ForegroundColor DarkYellow
+            }
         }
     }
 
@@ -263,10 +289,24 @@ function Invoke-EnvscribeSync {
             }
         }
     }
+    $stalePaths = @()
     foreach ($p in $m.path_entries) {
         if ($sysPathNorm -notcontains $p.TrimEnd('\').ToLower()) {
-            Write-Host "  [STALE PATH] '$p' is in manifest but missing from User PATH." -ForegroundColor DarkYellow
+            if ($Prune) {
+                if ($DryRun) {
+                    Write-Host "  [DRY-RUN] Would prune stale path: '$p'" -ForegroundColor DarkCyan
+                } else {
+                    Write-Host "  [PRUNED PATH] '$p'" -ForegroundColor DarkYellow
+                    $stalePaths += $p.TrimEnd('\').ToLower()
+                    $changed++
+                }
+            } else {
+                Write-Host "  [STALE PATH] '$p' is in manifest but missing from User PATH." -ForegroundColor DarkYellow
+            }
         }
+    }
+    if ($stalePaths.Count -gt 0 -and -not $DryRun) {
+        $m.path_entries = @($m.path_entries | Where-Object { $stalePaths -notcontains $_.TrimEnd('\').ToLower() })
     }
 
     if ($DryRun) {

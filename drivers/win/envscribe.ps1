@@ -1,6 +1,6 @@
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("init", "audit", "sync", "apply", "clean", "add", "add-env", "add-path", "remove", "remove-path", "help")]
+    [ValidateSet("init", "audit", "sync", "apply", "clean", "add", "add-env", "remove-env", "add-path", "remove-path", "remove", "help")]
     [string]$Command = "help",
 
     [string]$Name,
@@ -18,6 +18,7 @@ param(
     [switch]$Restore,
     [switch]$DryRun,
     [switch]$NoMigrate,
+    [switch]$Prune,
     [switch]$Help
 )
 
@@ -53,7 +54,7 @@ switch ($Command) {
 
     "sync" {
         $mp = Resolve-ManifestPath -ExplicitPath $OutPath
-        Invoke-EnvscribeSync -ManifestPath $mp -DryRun:$DryRun
+        Invoke-EnvscribeSync -ManifestPath $mp -Prune:$Prune -DryRun:$DryRun
     }
 
     "apply" {
@@ -209,6 +210,37 @@ switch ($Command) {
         }
     }
 
+    "remove-env" {
+        if (-not $Name) {
+            Write-Error "Usage: envscribe remove-env -Name <VAR_NAME> [-DryRun]"
+            exit 1
+        }
+        $mp = Resolve-ManifestPath -ExplicitPath $OutPath
+        $m = Load-Manifest -Path $mp
+
+        $inManifest = [bool]$m.env_vars.PSObject.Properties[$Name]
+        $inSys = [bool][Environment]::GetEnvironmentVariable($Name, "User")
+
+        if (-not $inManifest -and -not $inSys) {
+            Write-Host "  [OK] '$Name' not found in manifest or User EnvVars." -ForegroundColor DarkGray
+        } elseif ($DryRun) {
+            if ($inManifest) { Write-Host "  [DRY-RUN] Would remove '$Name' from manifest env_vars." -ForegroundColor DarkCyan }
+            if ($inSys) { Write-Host "  [DRY-RUN] Would remove '$Name' from User EnvVars." -ForegroundColor DarkCyan }
+        } else {
+            Backup-EnvironmentState -ManifestPath $mp
+            if ($inManifest) {
+                $m.env_vars.PSObject.Properties.Remove($Name)
+                Save-Manifest -Data $m -Path $mp
+                Write-Host "  [MANIFEST] Removed from env_vars: $Name" -ForegroundColor Green
+            }
+            if ($inSys) {
+                [Environment]::SetEnvironmentVariable($Name, $null, "User")
+                Remove-Item "Env:\$Name" -ErrorAction SilentlyContinue
+                Write-Host "  [ENV] Removed from User EnvVars: $Name" -ForegroundColor Green
+            }
+        }
+    }
+
     "add-path" {
         $p = if ($Path) { $Path } else { $Value }
         if (-not $p) {
@@ -319,8 +351,8 @@ Commands:
                 Scan OS and generate initial manifest.json
   audit       [-ManifestPath <path>]
                 Verify EnvVars, PATH, Links, and C:\ folders > 500 MB
-  sync        [-ManifestPath <path>] [-DryRun]
-                Detect new or stale links vs manifest
+  sync        [-ManifestPath <path>] [-Prune] [-DryRun]
+                Detect new or stale entries vs manifest (-Prune removes stale items)
   apply       [-ManifestPath <path>] [-DryRun] [-Only <name>]
                 Apply manifest safely (with backups & lock check)
   clean       [-ManifestPath <path>] [-DryRun]
@@ -329,6 +361,8 @@ Commands:
                 Move directory, create Junction, and register in manifest
   add-env     -Name <VAR> -Value <VAL> [-NoMigrate] [-DryRun]
                 Set User EnvVar, migrate old folder if changed, and register in manifest
+  remove-env  -Name <VAR> [-DryRun]
+                Remove User EnvVar from registry and manifest
   add-path    -Path <DIR> [-DryRun]
                 Add directory to User PATH and manifest path_entries
   remove-path -Path <DIR> [-DryRun]
