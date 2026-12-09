@@ -1,6 +1,6 @@
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("init", "audit", "sync", "apply", "clean", "add", "set-link", "add-env", "remove-env", "add-path", "remove-path", "remove", "help")]
+    [ValidateSet("init", "audit", "sync", "apply", "clean", "add", "set-link", "add-env", "remove-env", "add-path", "remove-path", "add-ignore", "remove-ignore", "remove", "help")]
     [string]$Command = "help",
 
     [string]$Name,
@@ -9,7 +9,7 @@ param(
     [string]$Source,
     [string]$Target,
     [string]$Value,
-    [string]$Path,
+    [string[]]$Path,
     [string]$Only,
     [Alias("ManifestPath", "ConfigPath")]
     [string]$OutPath,
@@ -341,76 +341,155 @@ switch ($Command) {
     }
 
     "add-path" {
-        $p = if ($Path) { $Path } else { $Value }
-        if (-not $p) {
-            Write-Error "Usage: envscribe add-path -Path <DIR_PATH> [-DryRun]"
+        $items = if ($Path) { @($Path) } elseif ($Value) { @($Value) } else { @() }
+        if ($items.Count -eq 0) {
+            Write-Error "Usage: envscribe add-path -Path <DIR1>,<DIR2>,... [-DryRun]"
             exit 1
         }
         $mp = Resolve-ManifestPath -ExplicitPath $OutPath
         $m = Load-Manifest -Path $mp
-        $expP = Normalize-PathString (Expand-EnvPath $p -Volumes $m.volumes)
-        $normP = $expP.ToLower()
-        $manifestP = Contract-EnvPath $expP -Volumes $m.volumes
-
-        $inManifest = @($m.path_entries | ForEach-Object { (Normalize-PathString (Expand-EnvPath $_ -Volumes $m.volumes)).ToLower() }) -contains $normP
+        $manifestNorm = @($m.path_entries | ForEach-Object { (Normalize-PathString (Expand-EnvPath $_ -Volumes $m.volumes)).ToLower() })
         $rawPath = [Environment]::GetEnvironmentVariable("Path", "User")
         $sysList = if ($rawPath) { @($rawPath -split ";" | Where-Object { $_ -ne "" }) } else { @() }
-        $inSys = @($sysList | ForEach-Object { (Normalize-PathString $_).ToLower() }) -contains $normP
+        $sysNorm = @($sysList | ForEach-Object { (Normalize-PathString $_).ToLower() })
+        $manifestChanged = $false
+        $sysChanged = $false
 
-        if ($inManifest -and $inSys) {
-            Write-Host "  [OK] '$expP' is already in manifest and User PATH." -ForegroundColor DarkGray
-        } elseif ($DryRun) {
-            if (-not $inManifest) { Write-Host "  [DRY-RUN] Would add '$manifestP' to manifest path_entries." -ForegroundColor DarkCyan }
-            if (-not $inSys) { Write-Host "  [DRY-RUN] Would add '$expP' to User PATH." -ForegroundColor DarkCyan }
-        } else {
-            Backup-EnvironmentState -ManifestPath $mp
-            if (-not $inManifest) {
-                $m.path_entries += $manifestP
-                Save-Manifest -Data $m -Path $mp
-                Write-Host "  [MANIFEST] Added to path_entries: $manifestP" -ForegroundColor Green
-            }
-            if (-not $inSys) {
-                $sysList += $expP
-                [Environment]::SetEnvironmentVariable("Path", ($sysList -join ";"), "User")
-                Write-Host "  [PATH] Added to User PATH: $expP" -ForegroundColor Green
+        foreach ($p in $items) {
+            $expP = Normalize-PathString (Expand-EnvPath $p -Volumes $m.volumes)
+            $normP = $expP.ToLower()
+            $manifestP = Contract-EnvPath $expP -Volumes $m.volumes
+            $inManifest = $manifestNorm -contains $normP
+            $inSys = $sysNorm -contains $normP
+
+            if ($inManifest -and $inSys) {
+                Write-Host "  [OK] '$expP' is already in manifest and User PATH." -ForegroundColor DarkGray
+            } elseif ($DryRun) {
+                if (-not $inManifest) { Write-Host "  [DRY-RUN] Would add '$manifestP' to manifest path_entries." -ForegroundColor DarkCyan }
+                if (-not $inSys) { Write-Host "  [DRY-RUN] Would add '$expP' to User PATH." -ForegroundColor DarkCyan }
+            } else {
+                if (-not $manifestChanged -and -not $sysChanged) { Backup-EnvironmentState -ManifestPath $mp }
+                if (-not $inManifest) {
+                    $m.path_entries += $manifestP
+                    $manifestNorm += $normP
+                    $manifestChanged = $true
+                    Write-Host "  [MANIFEST] Added to path_entries: $manifestP" -ForegroundColor Green
+                }
+                if (-not $inSys) {
+                    $sysList += $expP
+                    $sysNorm += $normP
+                    $sysChanged = $true
+                    Write-Host "  [PATH] Added to User PATH: $expP" -ForegroundColor Green
+                }
             }
         }
+        if ($manifestChanged -and -not $DryRun) { Save-Manifest -Data $m -Path $mp }
+        if ($sysChanged -and -not $DryRun) { [Environment]::SetEnvironmentVariable("Path", ($sysList -join ";"), "User") }
     }
 
     "remove-path" {
-        $p = if ($Path) { $Path } else { $Value }
-        if (-not $p) {
-            Write-Error "Usage: envscribe remove-path -Path <DIR_PATH> [-DryRun]"
+        $items = if ($Path) { @($Path) } elseif ($Value) { @($Value) } else { @() }
+        if ($items.Count -eq 0) {
+            Write-Error "Usage: envscribe remove-path -Path <DIR1>,<DIR2>,... [-DryRun]"
             exit 1
         }
         $mp = Resolve-ManifestPath -ExplicitPath $OutPath
         $m = Load-Manifest -Path $mp
-        $expP = Normalize-PathString (Expand-EnvPath $p -Volumes $m.volumes)
-        $normP = $expP.ToLower()
-
-        $inManifest = @($m.path_entries | ForEach-Object { (Normalize-PathString (Expand-EnvPath $_ -Volumes $m.volumes)).ToLower() }) -contains $normP
+        $manifestNorm = @($m.path_entries | ForEach-Object { (Normalize-PathString (Expand-EnvPath $_ -Volumes $m.volumes)).ToLower() })
         $rawPath = [Environment]::GetEnvironmentVariable("Path", "User")
         $sysList = if ($rawPath) { @($rawPath -split ";" | Where-Object { $_ -ne "" }) } else { @() }
-        $inSys = @($sysList | ForEach-Object { (Normalize-PathString $_).ToLower() }) -contains $normP
+        $sysNorm = @($sysList | ForEach-Object { (Normalize-PathString $_).ToLower() })
+        $manifestChanged = $false
+        $sysChanged = $false
 
-        if (-not $inManifest -and -not $inSys) {
-            Write-Host "  [OK] '$expP' not found in manifest or User PATH." -ForegroundColor DarkGray
-        } elseif ($DryRun) {
-            if ($inManifest) { Write-Host "  [DRY-RUN] Would remove '$expP' from manifest path_entries." -ForegroundColor DarkCyan }
-            if ($inSys) { Write-Host "  [DRY-RUN] Would remove '$expP' from User PATH." -ForegroundColor DarkCyan }
-        } else {
-            Backup-EnvironmentState -ManifestPath $mp
-            if ($inManifest) {
-                $m.path_entries = @($m.path_entries | Where-Object { (Normalize-PathString (Expand-EnvPath $_ -Volumes $m.volumes)).ToLower() -ne $normP })
-                Save-Manifest -Data $m -Path $mp
-                Write-Host "  [MANIFEST] Removed from path_entries: $expP" -ForegroundColor Green
-            }
-            if ($inSys) {
-                $newSys = @($sysList | Where-Object { (Normalize-PathString $_).ToLower() -ne $normP })
-                [Environment]::SetEnvironmentVariable("Path", ($newSys -join ";"), "User")
-                Write-Host "  [PATH] Removed from User PATH: $expP" -ForegroundColor Green
+        foreach ($p in $items) {
+            $expP = Normalize-PathString (Expand-EnvPath $p -Volumes $m.volumes)
+            $normP = $expP.ToLower()
+            $inManifest = $manifestNorm -contains $normP
+            $inSys = $sysNorm -contains $normP
+
+            if (-not $inManifest -and -not $inSys) {
+                Write-Host "  [OK] '$expP' not found in manifest or User PATH." -ForegroundColor DarkGray
+            } elseif ($DryRun) {
+                if ($inManifest) { Write-Host "  [DRY-RUN] Would remove '$expP' from manifest path_entries." -ForegroundColor DarkCyan }
+                if ($inSys) { Write-Host "  [DRY-RUN] Would remove '$expP' from User PATH." -ForegroundColor DarkCyan }
+            } else {
+                if (-not $manifestChanged -and -not $sysChanged) { Backup-EnvironmentState -ManifestPath $mp }
+                if ($inManifest) {
+                    $m.path_entries = @($m.path_entries | Where-Object { (Normalize-PathString (Expand-EnvPath $_ -Volumes $m.volumes)).ToLower() -ne $normP })
+                    $manifestNorm = @($manifestNorm | Where-Object { $_ -ne $normP })
+                    $manifestChanged = $true
+                    Write-Host "  [MANIFEST] Removed from path_entries: $expP" -ForegroundColor Green
+                }
+                if ($inSys) {
+                    $sysList = @($sysList | Where-Object { (Normalize-PathString $_).ToLower() -ne $normP })
+                    $sysNorm = @($sysNorm | Where-Object { $_ -ne $normP })
+                    $sysChanged = $true
+                    Write-Host "  [PATH] Removed from User PATH: $expP" -ForegroundColor Green
+                }
             }
         }
+        if ($manifestChanged -and -not $DryRun) { Save-Manifest -Data $m -Path $mp }
+        if ($sysChanged -and -not $DryRun) { [Environment]::SetEnvironmentVariable("Path", ($sysList -join ";"), "User") }
+    }
+
+    "add-ignore" {
+        $items = if ($Path) { @($Path) } elseif ($Value) { @($Value) } else { @() }
+        if ($items.Count -eq 0) {
+            Write-Error "Usage: envscribe add-ignore -Path <DIR1>,<DIR2>,... [-DryRun]"
+            exit 1
+        }
+        $mp = Resolve-ManifestPath -ExplicitPath $OutPath
+        $m = Load-Manifest -Path $mp
+        $ignoreNorm = @($m.audit.ignore_paths | ForEach-Object { (Normalize-PathString (Expand-EnvPath $_ -Volumes $m.volumes)).ToLower() })
+        $changed = $false
+
+        foreach ($p in $items) {
+            $expP = Normalize-PathString (Expand-EnvPath $p -Volumes $m.volumes)
+            $normP = $expP.ToLower()
+            $manifestP = Contract-EnvPath $expP -Volumes $m.volumes
+            if ($ignoreNorm -contains $normP) {
+                Write-Host "  [OK] '$manifestP' is already in audit.ignore_paths." -ForegroundColor DarkGray
+            } elseif ($DryRun) {
+                Write-Host "  [DRY-RUN] Would add '$manifestP' to audit.ignore_paths." -ForegroundColor DarkCyan
+            } else {
+                if (-not $changed) { Backup-EnvironmentState -ManifestPath $mp }
+                $m.audit.ignore_paths += $manifestP
+                $ignoreNorm += $normP
+                $changed = $true
+                Write-Host "  [IGNORE] Added: $manifestP" -ForegroundColor Green
+            }
+        }
+        if ($changed -and -not $DryRun) { Save-Manifest -Data $m -Path $mp }
+    }
+
+    "remove-ignore" {
+        $items = if ($Path) { @($Path) } elseif ($Value) { @($Value) } else { @() }
+        if ($items.Count -eq 0) {
+            Write-Error "Usage: envscribe remove-ignore -Path <DIR1>,<DIR2>,... [-DryRun]"
+            exit 1
+        }
+        $mp = Resolve-ManifestPath -ExplicitPath $OutPath
+        $m = Load-Manifest -Path $mp
+        $ignoreNorm = @($m.audit.ignore_paths | ForEach-Object { (Normalize-PathString (Expand-EnvPath $_ -Volumes $m.volumes)).ToLower() })
+        $changed = $false
+
+        foreach ($p in $items) {
+            $expP = Normalize-PathString (Expand-EnvPath $p -Volumes $m.volumes)
+            $normP = $expP.ToLower()
+            if ($ignoreNorm -notcontains $normP) {
+                Write-Host "  [OK] '$expP' not found in audit.ignore_paths." -ForegroundColor DarkGray
+            } elseif ($DryRun) {
+                Write-Host "  [DRY-RUN] Would remove '$expP' from audit.ignore_paths." -ForegroundColor DarkCyan
+            } else {
+                if (-not $changed) { Backup-EnvironmentState -ManifestPath $mp }
+                $m.audit.ignore_paths = @($m.audit.ignore_paths | Where-Object { (Normalize-PathString (Expand-EnvPath $_ -Volumes $m.volumes)).ToLower() -ne $normP })
+                $ignoreNorm = @($ignoreNorm | Where-Object { $_ -ne $normP })
+                $changed = $true
+                Write-Host "  [IGNORE] Removed: $expP" -ForegroundColor Green
+            }
+        }
+        if ($changed -and -not $DryRun) { Save-Manifest -Data $m -Path $mp }
     }
 
     "set-link" {
@@ -515,10 +594,14 @@ Commands:
                 Set User EnvVar, migrate old folder if changed, and optionally toggle wipe_targets
   remove-env  -Name <VAR> [-DryRun]
                 Remove User EnvVar from registry and manifest
-  add-path    -Path <DIR> [-DryRun]
-                Add directory to User PATH and manifest path_entries
-  remove-path -Path <DIR> [-DryRun]
-                Remove directory from User PATH and manifest path_entries
+  add-path      -Path <DIR1,DIR2,...> [-DryRun]
+                Add one or more directories to User PATH and manifest path_entries
+  remove-path   -Path <DIR1,DIR2,...> [-DryRun]
+                Remove one or more directories from User PATH and manifest path_entries
+  add-ignore    -Path <DIR1,DIR2,...> [-DryRun]
+                Ignore heavy C:\ folders in audit [5]
+  remove-ignore -Path <DIR1,DIR2,...> [-DryRun]
+                Remove folders from audit.ignore_paths
   remove      -Name <id> [-Restore] [-DryRun]
                 Remove link from manifest (optionally restore files)
 "@
