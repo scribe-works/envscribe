@@ -13,6 +13,10 @@
 - **Interactive Prompt Rule:**
   - If a required path is missing from both CLI flags and `ENVCFG_PATH`, prompt the user interactively with a neutral default (e.g., `%USERPROFILE%\.config\envscribe\manifest.json`).
   - If a flag is passed explicitly, NEVER block execution with interactive prompts.
+- **CLI-First for Manifest Mutations (Agent-Friendly):**
+  - Every regular mutation of `manifest.json` must have a dedicated CLI command supporting `-DryRun` and automatic backups. Direct JSON editing by AI agents is a last resort, as CLI commands are deterministic and avoid search/replace overhead.
+- **Batch Inputs for List Operations:**
+  - Commands operating on homogeneous lists (`set-link`, `add-path`, `remove-path`, `add-ignore`, `remove-ignore`) should accept `[string[]]` arrays so multiple entries can be processed in a single invocation.
 - **Terminal Color Semantics:**
   - `Yellow`: Section headers (`=== ENVSCRIBE ... ===`) and actionable hints.
   - `Cyan`: Subsections (`[1]`, `[2]`) and manifest save confirmations.
@@ -26,3 +30,6 @@
 - **Strict Binding:** Always use `[CmdletBinding()]` on public script entry points (`install.ps1`, `uninstall.ps1`, `envscribe.ps1`) so typos in flags fail fast.
 - **Encoding & Language:** All public code, CLI output, and docs must be in English and saved as **UTF-8 without BOM**.
 - **Testing:** Every new parsing, path-contraction, or filesystem helper must have a corresponding Pester test in `drivers/win/tests/Envscribe.Tests.ps1`.
+
+## 4. Git & Commit Conventions
+- **Atomic & Conventional Commits:** Keep unrelated changes (documentation, individual CLI commands, bug fixes) in separate atomic commits using Conventional Commits (`feat:`, `fix:`, `docs:`, `test:`, `chore:`) to simplify review and rollback.
