@@ -1,6 +1,6 @@
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("init", "audit", "sync", "apply", "clean", "add", "add-env", "remove", "help")]
+    [ValidateSet("init", "audit", "sync", "apply", "clean", "add", "add-env", "add-path", "remove", "remove-path", "help")]
     [string]$Command = "help",
 
     [string]$Name,
@@ -9,6 +9,7 @@ param(
     [string]$Source,
     [string]$Target,
     [string]$Value,
+    [string]$Path,
     [string]$Only,
     [Alias("ManifestPath", "ConfigPath")]
     [string]$OutPath,
@@ -208,6 +209,76 @@ switch ($Command) {
         }
     }
 
+    "add-path" {
+        $p = if ($Path) { $Path } else { $Value }
+        if (-not $p) {
+            Write-Error "Usage: envscribe add-path -Path <DIR_PATH> [-DryRun]"
+            exit 1
+        }
+        $mp = Resolve-ManifestPath -ExplicitPath $OutPath
+        $m = Load-Manifest -Path $mp
+        $normP = $p.TrimEnd('\').ToLower()
+
+        $inManifest = @($m.path_entries | ForEach-Object { $_.TrimEnd('\').ToLower() }) -contains $normP
+        $rawPath = [Environment]::GetEnvironmentVariable("Path", "User")
+        $sysList = if ($rawPath) { @($rawPath -split ";" | Where-Object { $_ -ne "" }) } else { @() }
+        $inSys = @($sysList | ForEach-Object { $_.TrimEnd('\').ToLower() }) -contains $normP
+
+        if ($inManifest -and $inSys) {
+            Write-Host "  [OK] '$p' is already in manifest and User PATH." -ForegroundColor DarkGray
+        } elseif ($DryRun) {
+            if (-not $inManifest) { Write-Host "  [DRY-RUN] Would add '$p' to manifest path_entries." -ForegroundColor DarkCyan }
+            if (-not $inSys) { Write-Host "  [DRY-RUN] Would add '$p' to User PATH." -ForegroundColor DarkCyan }
+        } else {
+            Backup-EnvironmentState -ManifestPath $mp
+            if (-not $inManifest) {
+                $m.path_entries += $p
+                Save-Manifest -Data $m -Path $mp
+                Write-Host "  [MANIFEST] Added to path_entries: $p" -ForegroundColor Green
+            }
+            if (-not $inSys) {
+                $sysList += $p
+                [Environment]::SetEnvironmentVariable("Path", ($sysList -join ";"), "User")
+                Write-Host "  [PATH] Added to User PATH: $p" -ForegroundColor Green
+            }
+        }
+    }
+
+    "remove-path" {
+        $p = if ($Path) { $Path } else { $Value }
+        if (-not $p) {
+            Write-Error "Usage: envscribe remove-path -Path <DIR_PATH> [-DryRun]"
+            exit 1
+        }
+        $mp = Resolve-ManifestPath -ExplicitPath $OutPath
+        $m = Load-Manifest -Path $mp
+        $normP = $p.TrimEnd('\').ToLower()
+
+        $inManifest = @($m.path_entries | ForEach-Object { $_.TrimEnd('\').ToLower() }) -contains $normP
+        $rawPath = [Environment]::GetEnvironmentVariable("Path", "User")
+        $sysList = if ($rawPath) { @($rawPath -split ";" | Where-Object { $_ -ne "" }) } else { @() }
+        $inSys = @($sysList | ForEach-Object { $_.TrimEnd('\').ToLower() }) -contains $normP
+
+        if (-not $inManifest -and -not $inSys) {
+            Write-Host "  [OK] '$p' not found in manifest or User PATH." -ForegroundColor DarkGray
+        } elseif ($DryRun) {
+            if ($inManifest) { Write-Host "  [DRY-RUN] Would remove '$p' from manifest path_entries." -ForegroundColor DarkCyan }
+            if ($inSys) { Write-Host "  [DRY-RUN] Would remove '$p' from User PATH." -ForegroundColor DarkCyan }
+        } else {
+            Backup-EnvironmentState -ManifestPath $mp
+            if ($inManifest) {
+                $m.path_entries = @($m.path_entries | Where-Object { $_.TrimEnd('\').ToLower() -ne $normP })
+                Save-Manifest -Data $m -Path $mp
+                Write-Host "  [MANIFEST] Removed from path_entries: $p" -ForegroundColor Green
+            }
+            if ($inSys) {
+                $newSys = @($sysList | Where-Object { $_.TrimEnd('\').ToLower() -ne $normP })
+                [Environment]::SetEnvironmentVariable("Path", ($newSys -join ";"), "User")
+                Write-Host "  [PATH] Removed from User PATH: $p" -ForegroundColor Green
+            }
+        }
+    }
+
     "remove" {
         if (-not $Name) {
             Write-Error "Usage: envscribe remove -Name <id> [-Restore] [-DryRun]"
@@ -244,22 +315,26 @@ switch ($Command) {
 Envscribe CLI - DevDrive & Environment Manager
 
 Commands:
-  init      [-ManifestPath <path>] [-Scaffold <Drive>]
-              Scan OS and generate initial manifest.json
-  audit     [-ManifestPath <path>]
-              Verify EnvVars, PATH, Links, and C:\ folders > 500 MB
-  sync      [-ManifestPath <path>] [-DryRun]
-              Detect new or stale links vs manifest
-  apply     [-ManifestPath <path>] [-DryRun] [-Only <name>]
-              Apply manifest safely (with backups & lock check)
-  clean     [-ManifestPath <path>] [-DryRun]
-              Wipe safe cache targets and run prune commands
-  add       -Name <id> -Type <cache|tool|vault> -Source <p> -Target <p> [-SafeToWipe] [-DryRun]
-              Move directory, create Junction, and register in manifest
-  add-env   -Name <VAR> -Value <VAL> [-NoMigrate] [-DryRun]
-              Set User EnvVar, migrate old folder if changed, and register in manifest
-  remove    -Name <id> [-Restore] [-DryRun]
-              Remove link from manifest (optionally restore files)
+  init        [-ManifestPath <path>] [-Scaffold <Drive>]
+                Scan OS and generate initial manifest.json
+  audit       [-ManifestPath <path>]
+                Verify EnvVars, PATH, Links, and C:\ folders > 500 MB
+  sync        [-ManifestPath <path>] [-DryRun]
+                Detect new or stale links vs manifest
+  apply       [-ManifestPath <path>] [-DryRun] [-Only <name>]
+                Apply manifest safely (with backups & lock check)
+  clean       [-ManifestPath <path>] [-DryRun]
+                Wipe safe cache targets and run prune commands
+  add         -Name <id> -Type <cache|tool|vault> -Source <p> -Target <p> [-SafeToWipe] [-DryRun]
+                Move directory, create Junction, and register in manifest
+  add-env     -Name <VAR> -Value <VAL> [-NoMigrate] [-DryRun]
+                Set User EnvVar, migrate old folder if changed, and register in manifest
+  add-path    -Path <DIR> [-DryRun]
+                Add directory to User PATH and manifest path_entries
+  remove-path -Path <DIR> [-DryRun]
+                Remove directory from User PATH and manifest path_entries
+  remove      -Name <id> [-Restore] [-DryRun]
+                Remove link from manifest (optionally restore files)
 "@
     }
 }
