@@ -21,8 +21,9 @@ description: Manage, audit, sync, clean, and scale the DevDrive environment (Too
 - `envscribe audit` — Verify EnvVars, PATH, Junctions, semantic rules, and scan `C:\` for folders > 500 MB.
 - `envscribe sync [-Prune] [-DryRun]` — Detect drift between OS and `manifest.json` (`-Prune` removes stale items).
 - `envscribe apply [-DryRun] [-Only <name>]` — Idempotently apply manifest with automatic backups and lock checks.
-- `envscribe clean [-DryRun]` — Purge `wipe_targets` and run package manager prunes.
+- `envscribe clean [-Yes] [-DryRun]` — Calculate reclaimable size, prompt for confirmation, and wipe `safe_to_wipe` caches.
 - `envscribe add -Name <id> -Type <cache|tool|vault> -Source <path> -Target <path> [-SafeToWipe] [-DryRun]`
+- `envscribe set-link -Name <id1,id2,...> -SafeToWipe:$true|$false [-DryRun]` — Toggle `safe_to_wipe` for existing links.
 - `envscribe add-env -Name <VAR> -Value <path> [-NoMigrate] [-DryRun]` — Sets EnvVar and automatically migrates existing directory if the path changed.
 - `envscribe remove-env -Name <VAR> [-DryRun]` — Removes EnvVar from registry and `manifest.json`.
 - `envscribe add-path -Path <dir> [-DryRun]` — Adds directory to User PATH and `path_entries`.

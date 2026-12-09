@@ -1,6 +1,6 @@
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("init", "audit", "sync", "apply", "clean", "add", "add-env", "remove-env", "add-path", "remove-path", "remove", "help")]
+    [ValidateSet("init", "audit", "sync", "apply", "clean", "add", "set-link", "add-env", "remove-env", "add-path", "remove-path", "remove", "help")]
     [string]$Command = "help",
 
     [string]$Name,
@@ -19,6 +19,7 @@ param(
     [switch]$DryRun,
     [switch]$NoMigrate,
     [switch]$Prune,
+    [switch]$Yes,
     [switch]$Help
 )
 
@@ -124,22 +125,76 @@ switch ($Command) {
         $m = Load-Manifest -Path $mp
         Write-Host "=== ENVSCRIBE CLEAN ===" -ForegroundColor Yellow
 
-        foreach ($item in $m.cleanup.wipe_targets) {
-            $parent = Split-Path -Parent $item
-            if ($parent -and (Test-Path -LiteralPath $parent)) {
-                if ($DryRun) { Write-Host "  [DRY-RUN] Wipe: $item" -ForegroundColor DarkCyan }
-                else {
-                    Remove-Item -Path $item -Recurse -Force -ErrorAction SilentlyContinue
-                    Write-Host "  [WIPED] $item" -ForegroundColor Green
+        $targets = @()
+        $seenDirs = @{}
+
+        foreach ($l in $m.links) {
+            if ($l.safe_to_wipe -eq $true) {
+                $dir = (Expand-EnvPath $l.target).TrimEnd('\')
+                if (-not $seenDirs.ContainsKey($dir.ToLower())) {
+                    $seenDirs[$dir.ToLower()] = $true
+                    $targets += [PSCustomObject]@{ Label = $l.name; Dir = $dir }
                 }
             }
         }
-        foreach ($cmd in $m.cleanup.commands) {
-            if ($DryRun) { Write-Host "  [DRY-RUN] Exec: $cmd" -ForegroundColor DarkCyan }
-            else {
-                Write-Host "  [EXEC] $cmd" -ForegroundColor Cyan
-                Invoke-Expression $cmd
+        foreach ($wt in $m.cleanup.wipe_targets) {
+            $dir = (Expand-EnvPath $wt) -replace '\\\*$', ''
+            $dir = $dir.TrimEnd('\')
+            if ($dir -and -not $seenDirs.ContainsKey($dir.ToLower())) {
+                $seenDirs[$dir.ToLower()] = $true
+                $targets += [PSCustomObject]@{ Label = "wipe_target"; Dir = $dir }
             }
+        }
+
+        $nonEmpty = @()
+        [long]$totalBytes = 0
+        foreach ($t in $targets) {
+            if (Test-Path -LiteralPath $t.Dir -PathType Container) {
+                $sum = (Get-ChildItem -LiteralPath $t.Dir -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+                if ($sum -gt 0) {
+                    $totalBytes += $sum
+                    $sizeStr = if ($sum -ge 1GB) { "$([math]::Round($sum / 1GB, 2)) GB" } else { "$([math]::Round($sum / 1MB, 1)) MB" }
+                    $nonEmpty += [PSCustomObject]@{ Label = $t.Label; Dir = $t.Dir; SizeStr = $sizeStr; Bytes = $sum }
+                }
+            }
+        }
+
+        if ($nonEmpty.Count -eq 0 -and $m.cleanup.commands.Count -eq 0) {
+            Write-Host "  [OK] Nothing to clean." -ForegroundColor Green
+            break
+        }
+
+        foreach ($item in ($nonEmpty | Sort-Object -Property Bytes -Descending)) {
+            Write-Host "  [CACHE] $($item.SizeStr.PadLeft(9)) : $($item.Label) ($($item.Dir))" -ForegroundColor DarkYellow
+        }
+        $totalStr = if ($totalBytes -ge 1GB) { "$([math]::Round($totalBytes / 1GB, 2)) GB" } else { "$([math]::Round($totalBytes / 1MB, 1)) MB" }
+        Write-Host "`nTotal reclaimable: $totalStr" -ForegroundColor Cyan
+
+        if ($DryRun) {
+            foreach ($cmd in $m.cleanup.commands) {
+                Write-Host "  [DRY-RUN] Would exec: $cmd" -ForegroundColor DarkCyan
+            }
+            Write-Host "[DRY-RUN] No files were deleted." -ForegroundColor DarkCyan
+            break
+        }
+
+        if ($nonEmpty.Count -gt 0 -and -not $Yes) {
+            $ans = Read-Host "Proceed with cleanup of $totalStr? [y/N]"
+            if ($ans -notin @("y", "Y", "yes", "YES")) {
+                Write-Host "[ABORTED] Cleanup cancelled." -ForegroundColor Yellow
+                break
+            }
+        }
+
+        foreach ($item in $nonEmpty) {
+            Get-ChildItem -LiteralPath $item.Dir -Force -ErrorAction SilentlyContinue | ForEach-Object {
+                Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            Write-Host "  [CLEANED] $($item.Label) ($($item.Dir))" -ForegroundColor Green
+        }
+        foreach ($cmd in $m.cleanup.commands) {
+            Write-Host "  [EXEC] $cmd" -ForegroundColor Cyan
+            Invoke-Expression $cmd
         }
     }
 
@@ -311,6 +366,36 @@ switch ($Command) {
         }
     }
 
+    "set-link" {
+        if (-not $Name -or -not $PSBoundParameters.ContainsKey("SafeToWipe")) {
+            Write-Error "Usage: envscribe set-link -Name <id1,id2,...> -SafeToWipe:`$true|`$false [-DryRun]"
+            exit 1
+        }
+        $mp = Resolve-ManifestPath -ExplicitPath $OutPath
+        $m = Load-Manifest -Path $mp
+        $names = @($Name -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" })
+        $flagVal = [bool]$SafeToWipe
+        $updated = 0
+
+        foreach ($n in $names) {
+            $link = $m.links | Where-Object { $_.name -eq $n } | Select-Object -First 1
+            if (-not $link) {
+                Write-Host "  [WARN] Link '$n' not found in manifest." -ForegroundColor DarkYellow
+                continue
+            }
+            if ($DryRun) {
+                Write-Host "  [DRY-RUN] Would set '$n' safe_to_wipe = $flagVal" -ForegroundColor DarkCyan
+            } else {
+                $link.safe_to_wipe = $flagVal
+                Write-Host "  [SET] $($n): safe_to_wipe = $flagVal" -ForegroundColor Green
+                $updated++
+            }
+        }
+        if ($updated -gt 0 -and -not $DryRun) {
+            Save-Manifest -Data $m -Path $mp
+        }
+    }
+
     "remove" {
         if (-not $Name) {
             Write-Error "Usage: envscribe remove -Name <id> [-Restore] [-DryRun]"
@@ -355,10 +440,12 @@ Commands:
                 Detect new or stale entries vs manifest (-Prune removes stale items)
   apply       [-ManifestPath <path>] [-DryRun] [-Only <name>]
                 Apply manifest safely (with backups & lock check)
-  clean       [-ManifestPath <path>] [-DryRun]
-                Wipe safe cache targets and run prune commands
+  clean       [-ManifestPath <path>] [-Yes] [-DryRun]
+                Calculate & wipe safe_to_wipe caches and run prune commands
   add         -Name <id> -Type <cache|tool|vault> -Source <p> -Target <p> [-SafeToWipe] [-DryRun]
                 Move directory, create Junction, and register in manifest
+  set-link    -Name <id1,id2,...> -SafeToWipe:`$true|`$false [-DryRun]
+                Toggle safe_to_wipe flag for one or more links
   add-env     -Name <VAR> -Value <VAL> [-NoMigrate] [-DryRun]
                 Set User EnvVar, migrate old folder if changed, and register in manifest
   remove-env  -Name <VAR> [-DryRun]
