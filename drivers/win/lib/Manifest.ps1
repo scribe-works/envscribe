@@ -161,3 +161,9 @@ function Backup-EnvironmentState {
     [System.IO.File]::WriteAllText($backupFile, $json, $utf8NoBom)
     Write-Host "[BACKUP] User environment snapshot saved: $backupFile" -ForegroundColor DarkGray
 }
+
+function Resolve-BatchInput {
+    param([string[]]$InputItems, [string]$FallbackValue = "")
+    $raw = if ($InputItems -and $InputItems.Count -gt 0) { @($InputItems) } elseif ($FallbackValue) { @($FallbackValue) } else { @() }
+    return @($raw | ForEach-Object { $_ -split "," } | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" })
+}

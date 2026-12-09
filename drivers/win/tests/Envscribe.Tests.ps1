@@ -29,6 +29,14 @@ Describe "Envscribe Core Unit Tests" {
         Expand-EnvPath "%VAULT%\iPhoneBackup" -Volumes $vols | Should Be "E:\iPhoneBackup"
     }
 
+    It "Resolve-BatchInput splits comma-separated strings from CLI shim" {
+        $res = Resolve-BatchInput -InputItems @("C:\A,C:\B", " C:\C ")
+        $res.Count | Should Be 3
+        $res[0] | Should Be "C:\A"
+        $res[1] | Should Be "C:\B"
+        $res[2] | Should Be "C:\C"
+    }
+
     It "Save-Manifest and Load-Manifest roundtrip preserves arrays and defaults audit.ignore_paths" {
         $tmp = Join-Path $env:TEMP "envscribe_test_manifest.json"
         $data = [ordered]@{

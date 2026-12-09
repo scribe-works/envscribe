@@ -341,7 +341,7 @@ switch ($Command) {
     }
 
     "add-path" {
-        $items = if ($Path) { @($Path) } elseif ($Value) { @($Value) } else { @() }
+        $items = Resolve-BatchInput -InputItems $Path -FallbackValue $Value
         if ($items.Count -eq 0) {
             Write-Error "Usage: envscribe add-path -Path <DIR1>,<DIR2>,... [-DryRun]"
             exit 1
@@ -388,7 +388,7 @@ switch ($Command) {
     }
 
     "remove-path" {
-        $items = if ($Path) { @($Path) } elseif ($Value) { @($Value) } else { @() }
+        $items = Resolve-BatchInput -InputItems $Path -FallbackValue $Value
         if ($items.Count -eq 0) {
             Write-Error "Usage: envscribe remove-path -Path <DIR1>,<DIR2>,... [-DryRun]"
             exit 1
@@ -434,7 +434,7 @@ switch ($Command) {
     }
 
     "add-ignore" {
-        $items = if ($Path) { @($Path) } elseif ($Value) { @($Value) } else { @() }
+        $items = Resolve-BatchInput -InputItems $Path -FallbackValue $Value
         if ($items.Count -eq 0) {
             Write-Error "Usage: envscribe add-ignore -Path <DIR1>,<DIR2>,... [-DryRun]"
             exit 1
@@ -464,7 +464,7 @@ switch ($Command) {
     }
 
     "remove-ignore" {
-        $items = if ($Path) { @($Path) } elseif ($Value) { @($Value) } else { @() }
+        $items = Resolve-BatchInput -InputItems $Path -FallbackValue $Value
         if ($items.Count -eq 0) {
             Write-Error "Usage: envscribe remove-ignore -Path <DIR1>,<DIR2>,... [-DryRun]"
             exit 1
