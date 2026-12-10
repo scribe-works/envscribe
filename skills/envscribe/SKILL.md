@@ -31,4 +31,6 @@ description: Manage, audit, sync, clean, and scale the DevDrive environment (Too
 - `envscribe remove-path -Path <dir1,dir2,...> [-DryRun]` — Removes one or more directories from User PATH and `path_entries`.
 - `envscribe add-ignore -Path <dir1,dir2,...> [-DryRun]` — Adds folders to `audit.ignore_paths` to silence heavy-folder warnings on `C:\`.
 - `envscribe remove-ignore -Path <dir1,dir2,...> [-DryRun]` — Removes folders from `audit.ignore_paths`.
+- `envscribe add-clean [-Path <dir1,dir2,...>] [-Value "<cmd>"] [-DryRun]` — Adds `cleanup.wipe_targets` or native prune commands (`cleanup.commands`).
+- `envscribe remove-clean [-Path <dir1,dir2,...>] [-Value "<cmd>"] [-DryRun]` — Removes `cleanup.wipe_targets` or `cleanup.commands`.
 - `envscribe remove -Name <id> [-Restore] [-DryRun]`

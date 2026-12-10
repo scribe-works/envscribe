@@ -1,6 +1,6 @@
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("init", "audit", "sync", "apply", "clean", "add", "set-link", "add-env", "remove-env", "add-path", "remove-path", "add-ignore", "remove-ignore", "remove", "help")]
+    [ValidateSet("init", "audit", "sync", "apply", "clean", "add", "set-link", "add-env", "remove-env", "add-path", "remove-path", "add-ignore", "remove-ignore", "add-clean", "remove-clean", "remove", "help")]
     [string]$Command = "help",
 
     [string]$Name,
@@ -492,6 +492,105 @@ switch ($Command) {
         if ($changed -and -not $DryRun) { Save-Manifest -Data $m -Path $mp }
     }
 
+    "add-clean" {
+        if (-not $Path -and -not $Value) {
+            Write-Error "Usage: envscribe add-clean [-Path <DIR1,DIR2,...>] [-Value `"<command>`"] [-DryRun]"
+            exit 1
+        }
+        $mp = Resolve-ManifestPath -ExplicitPath $OutPath
+        $m = Load-Manifest -Path $mp
+        $changed = $false
+
+        if ($Path) {
+            $items = Resolve-BatchInput -InputItems $Path
+            $wtNorm = @($m.cleanup.wipe_targets | ForEach-Object {
+                (Normalize-PathString ((Expand-EnvPath $_ -Volumes $m.volumes) -replace '\\\*$', '')).ToLower()
+            })
+            foreach ($p in $items) {
+                $expP = Normalize-PathString ((Expand-EnvPath $p -Volumes $m.volumes) -replace '\\\*$', '')
+                $normP = $expP.ToLower()
+                $manifestEntry = "$(Contract-EnvPath $expP -Volumes $m.volumes)\*"
+                if ($wtNorm -contains $normP) {
+                    Write-Host "  [OK] '$manifestEntry' is already in cleanup.wipe_targets." -ForegroundColor DarkGray
+                } elseif ($DryRun) {
+                    Write-Host "  [DRY-RUN] Would add '$manifestEntry' to cleanup.wipe_targets." -ForegroundColor DarkCyan
+                } else {
+                    if (-not $changed) { Backup-EnvironmentState -ManifestPath $mp }
+                    $m.cleanup.wipe_targets += $manifestEntry
+                    $wtNorm += $normP
+                    $changed = $true
+                    Write-Host "  [CLEANUP] Added wipe_target: $manifestEntry" -ForegroundColor Green
+                }
+            }
+        }
+
+        if ($Value) {
+            $cmdStr = $Value.Trim()
+            if ($m.cleanup.commands -contains $cmdStr) {
+                Write-Host "  [OK] Command '$cmdStr' is already in cleanup.commands." -ForegroundColor DarkGray
+            } elseif ($DryRun) {
+                Write-Host "  [DRY-RUN] Would add '$cmdStr' to cleanup.commands." -ForegroundColor DarkCyan
+            } else {
+                if (-not $changed) { Backup-EnvironmentState -ManifestPath $mp }
+                $m.cleanup.commands += $cmdStr
+                $changed = $true
+                Write-Host "  [CLEANUP] Added command: $cmdStr" -ForegroundColor Green
+            }
+        }
+
+        if ($changed -and -not $DryRun) { Save-Manifest -Data $m -Path $mp }
+    }
+
+    "remove-clean" {
+        if (-not $Path -and -not $Value) {
+            Write-Error "Usage: envscribe remove-clean [-Path <DIR1,DIR2,...>] [-Value `"<command>`"] [-DryRun]"
+            exit 1
+        }
+        $mp = Resolve-ManifestPath -ExplicitPath $OutPath
+        $m = Load-Manifest -Path $mp
+        $changed = $false
+
+        if ($Path) {
+            $items = Resolve-BatchInput -InputItems $Path
+            $wtNorm = @($m.cleanup.wipe_targets | ForEach-Object {
+                (Normalize-PathString ((Expand-EnvPath $_ -Volumes $m.volumes) -replace '\\\*$', '')).ToLower()
+            })
+            foreach ($p in $items) {
+                $expP = Normalize-PathString ((Expand-EnvPath $p -Volumes $m.volumes) -replace '\\\*$', '')
+                $normP = $expP.ToLower()
+                if ($wtNorm -notcontains $normP) {
+                    Write-Host "  [OK] '$expP' not found in cleanup.wipe_targets." -ForegroundColor DarkGray
+                } elseif ($DryRun) {
+                    Write-Host "  [DRY-RUN] Would remove '$expP' from cleanup.wipe_targets." -ForegroundColor DarkCyan
+                } else {
+                    if (-not $changed) { Backup-EnvironmentState -ManifestPath $mp }
+                    $m.cleanup.wipe_targets = @($m.cleanup.wipe_targets | Where-Object {
+                        (Normalize-PathString ((Expand-EnvPath $_ -Volumes $m.volumes) -replace '\\\*$', '')).ToLower() -ne $normP
+                    })
+                    $wtNorm = @($wtNorm | Where-Object { $_ -ne $normP })
+                    $changed = $true
+                    Write-Host "  [CLEANUP] Removed wipe_target: $expP" -ForegroundColor Green
+                }
+            }
+        }
+
+        if ($Value) {
+            $cmdStr = $Value.Trim()
+            if ($m.cleanup.commands -notcontains $cmdStr) {
+                Write-Host "  [OK] Command '$cmdStr' not found in cleanup.commands." -ForegroundColor DarkGray
+            } elseif ($DryRun) {
+                Write-Host "  [DRY-RUN] Would remove '$cmdStr' from cleanup.commands." -ForegroundColor DarkCyan
+            } else {
+                if (-not $changed) { Backup-EnvironmentState -ManifestPath $mp }
+                $m.cleanup.commands = @($m.cleanup.commands | Where-Object { $_ -ne $cmdStr })
+                $changed = $true
+                Write-Host "  [CLEANUP] Removed command: $cmdStr" -ForegroundColor Green
+            }
+        }
+
+        if ($changed -and -not $DryRun) { Save-Manifest -Data $m -Path $mp }
+    }
+
     "set-link" {
         if (-not $Name -or -not $PSBoundParameters.ContainsKey("SafeToWipe")) {
             Write-Error "Usage: envscribe set-link -Name <id1,id2,...> -SafeToWipe:`$true|`$false [-DryRun]"
@@ -602,6 +701,10 @@ Commands:
                 Ignore heavy C:\ folders in audit [5]
   remove-ignore -Path <DIR1,DIR2,...> [-DryRun]
                 Remove folders from audit.ignore_paths
+  add-clean     [-Path <DIR1,DIR2,...>] [-Value "<cmd>"] [-DryRun]
+                Add wipe_targets or native prune commands to cleanup
+  remove-clean  [-Path <DIR1,DIR2,...>] [-Value "<cmd>"] [-DryRun]
+                Remove wipe_targets or native prune commands from cleanup
   remove      -Name <id> [-Restore] [-DryRun]
                 Remove link from manifest (optionally restore files)
 "@
