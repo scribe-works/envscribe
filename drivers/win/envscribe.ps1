@@ -19,6 +19,8 @@ param(
     [switch]$DryRun,
     [switch]$NoMigrate,
     [switch]$Prune,
+    [switch]$ShowIgnored,
+    [switch]$List,
     [switch]$Yes,
     [switch]$Help
 )
@@ -50,7 +52,7 @@ switch ($Command) {
 
     "audit" {
         $mp = Resolve-ManifestPath -ExplicitPath $OutPath
-        Invoke-EnvscribeAudit -ManifestPath $mp
+        Invoke-EnvscribeAudit -ManifestPath $mp -ShowIgnored:$ShowIgnored
     }
 
     "sync" {
@@ -435,10 +437,6 @@ switch ($Command) {
 
     "add-ignore" {
         $items = Resolve-BatchInput -InputItems $Path -FallbackValue $Value
-        if ($items.Count -eq 0) {
-            Write-Error "Usage: envscribe add-ignore -Path <DIR1>,<DIR2>,... [-DryRun]"
-            exit 1
-        }
         $mp = Resolve-ManifestPath -ExplicitPath $OutPath
         $m = Load-Manifest -Path $mp
         $ignoreNorm = @($m.audit.ignore_paths | ForEach-Object { (Normalize-PathString (Expand-EnvPath $_ -Volumes $m.volumes)).ToLower() })
@@ -461,12 +459,20 @@ switch ($Command) {
             }
         }
         if ($changed -and -not $DryRun) { Save-Manifest -Data $m -Path $mp }
+        if ($List -or $items.Count -eq 0) {
+            Write-Host "`n[IGNORE LIST] ($($m.audit.ignore_paths.Count)):" -ForegroundColor Cyan
+            if ($m.audit.ignore_paths.Count -eq 0) {
+                Write-Host "  (empty)" -ForegroundColor DarkGray
+            } else {
+                foreach ($ig in $m.audit.ignore_paths) { Write-Host "  $ig" -ForegroundColor DarkGray }
+            }
+        }
     }
 
     "remove-ignore" {
         $items = Resolve-BatchInput -InputItems $Path -FallbackValue $Value
-        if ($items.Count -eq 0) {
-            Write-Error "Usage: envscribe remove-ignore -Path <DIR1>,<DIR2>,... [-DryRun]"
+        if ($items.Count -eq 0 -and -not $List) {
+            Write-Error "Usage: envscribe remove-ignore -Path <DIR1,DIR2,...> [-List] [-DryRun]"
             exit 1
         }
         $mp = Resolve-ManifestPath -ExplicitPath $OutPath
@@ -490,6 +496,14 @@ switch ($Command) {
             }
         }
         if ($changed -and -not $DryRun) { Save-Manifest -Data $m -Path $mp }
+        if ($List) {
+            Write-Host "`n[IGNORE LIST] ($($m.audit.ignore_paths.Count)):" -ForegroundColor Cyan
+            if ($m.audit.ignore_paths.Count -eq 0) {
+                Write-Host "  (empty)" -ForegroundColor DarkGray
+            } else {
+                foreach ($ig in $m.audit.ignore_paths) { Write-Host "  $ig" -ForegroundColor DarkGray }
+            }
+        }
     }
 
     "add-clean" {
@@ -673,7 +687,7 @@ switch ($Command) {
     default {
         $commands = @(
             @{ Group = "Core";        Cmd = "init";          Args = "[-ManifestPath <path>] [-Scaffold <Drive>]"; Desc = "Scan OS and generate initial manifest.json" }
-            @{ Group = "Core";        Cmd = "audit";         Args = "[-ManifestPath <path>]"; Desc = "Verify EnvVars, PATH, Links, and C:\ folders > 500 MB" }
+            @{ Group = "Core";        Cmd = "audit";         Args = "[-ManifestPath <path>] [-ShowIgnored]"; Desc = "Verify EnvVars, PATH, Links, and C:\ folders > 500 MB" }
             @{ Group = "Core";        Cmd = "sync";          Args = "[-ManifestPath <path>] [-Prune] [-DryRun]"; Desc = "Detect new or stale entries vs manifest (-Prune removes stale items)" }
             @{ Group = "Core";        Cmd = "apply";         Args = "[-ManifestPath <path>] [-DryRun] [-Only <name>]"; Desc = "Apply manifest safely (with backups & lock check)" }
             @{ Group = "Core";        Cmd = "clean";         Args = "[-ManifestPath <path>] [-Yes] [-DryRun]"; Desc = "Calculate & wipe safe_to_wipe caches and run prune commands" }
@@ -687,8 +701,8 @@ switch ($Command) {
             @{ Group = "Environment"; Cmd = "add-path";      Args = "-Path <DIR1,DIR2,...> [-DryRun]"; Desc = "Add one or more directories to User PATH and manifest path_entries" }
             @{ Group = "Environment"; Cmd = "remove-path";   Args = "-Path <DIR1,DIR2,...> [-DryRun]"; Desc = "Remove one or more directories from User PATH and manifest path_entries" }
 
-            @{ Group = "Maintenance"; Cmd = "add-ignore";    Args = "-Path <DIR1,DIR2,...> [-DryRun]"; Desc = "Ignore heavy C:\ folders in audit" }
-            @{ Group = "Maintenance"; Cmd = "remove-ignore"; Args = "-Path <DIR1,DIR2,...> [-DryRun]"; Desc = "Remove folders from audit.ignore_paths" }
+            @{ Group = "Maintenance"; Cmd = "add-ignore";    Args = "[-Path <DIR1,DIR2,...>] [-List] [-DryRun]"; Desc = "Ignore heavy C:\ folders in audit (no args lists current)" }
+            @{ Group = "Maintenance"; Cmd = "remove-ignore"; Args = "-Path <DIR1,DIR2,...> [-List] [-DryRun]"; Desc = "Remove folders from audit.ignore_paths" }
             @{ Group = "Maintenance"; Cmd = "add-clean";     Args = "[-Path <DIR1,DIR2,...>] [-Value `"<cmd>`"] [-DryRun]"; Desc = "Add wipe_targets or native prune commands to cleanup" }
             @{ Group = "Maintenance"; Cmd = "remove-clean";  Args = "[-Path <DIR1,DIR2,...>] [-Value `"<cmd>`"] [-DryRun]"; Desc = "Remove wipe_targets or native prune commands from cleanup" }
         )

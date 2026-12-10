@@ -19,7 +19,7 @@ description: Manage, audit, sync, clean, and scale the DevDrive environment (Too
 
 ## CLI Interface (`envscribe`)
 - `envscribe init [-Scaffold <Drive>]` — Scan current OS and generate initial `manifest.json` without modifying files.
-- `envscribe audit` — Verify EnvVars, PATH, Junctions, semantic rules, and scan `C:\` for folders > 500 MB.
+- `envscribe audit [-ShowIgnored]` — Verify EnvVars, PATH, Junctions, semantic rules, and scan `C:\` for folders > 500 MB (`-ShowIgnored` also measures and lists `audit.ignore_paths`).
 - `envscribe sync [-Prune] [-DryRun]` — Detect drift between OS and `manifest.json` (`-Prune` removes stale items).
 - `envscribe apply [-DryRun] [-Only <name>]` — Idempotently apply manifest with automatic backups and lock checks.
 - `envscribe clean [-Yes] [-DryRun]` — Calculate reclaimable size, prompt for confirmation, and wipe `safe_to_wipe` caches.
@@ -29,8 +29,8 @@ description: Manage, audit, sync, clean, and scale the DevDrive environment (Too
 - `envscribe remove-env -Name <VAR> [-DryRun]` — Removes EnvVar from registry and `manifest.json`.
 - `envscribe add-path -Path <dir1,dir2,...> [-DryRun]` — Adds one or more directories to User PATH and `path_entries`.
 - `envscribe remove-path -Path <dir1,dir2,...> [-DryRun]` — Removes one or more directories from User PATH and `path_entries`.
-- `envscribe add-ignore -Path <dir1,dir2,...> [-DryRun]` — Adds folders to `audit.ignore_paths` to silence heavy-folder warnings on `C:\`.
-- `envscribe remove-ignore -Path <dir1,dir2,...> [-DryRun]` — Removes folders from `audit.ignore_paths`.
+- `envscribe add-ignore [-Path <dir1,dir2,...>] [-List] [-DryRun]` — Adds folders to `audit.ignore_paths` (call with no args or `-List` to view current list).
+- `envscribe remove-ignore -Path <dir1,dir2,...> [-List] [-DryRun]` — Removes folders from `audit.ignore_paths` (`-List` prints updated list).
 - `envscribe add-clean [-Path <dir1,dir2,...>] [-Value "<cmd>"] [-DryRun]` — Adds `cleanup.wipe_targets` or native prune commands (`cleanup.commands`).
 - `envscribe remove-clean [-Path <dir1,dir2,...>] [-Value "<cmd>"] [-DryRun]` — Removes `cleanup.wipe_targets` or `cleanup.commands`.
 - `envscribe remove -Name <id> [-Restore] [-DryRun]`

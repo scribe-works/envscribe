@@ -1,5 +1,8 @@
 function Invoke-EnvscribeAudit {
-    param([Parameter(Mandatory)][string]$ManifestPath)
+    param(
+        [Parameter(Mandatory)][string]$ManifestPath,
+        [switch]$ShowIgnored
+    )
     $m = Load-Manifest -Path $ManifestPath
     Write-Host "=== ENVSCRIBE AUDIT ($($m.machine_id)) ===" -ForegroundColor Yellow
     Write-Host "Manifest: $ManifestPath" -ForegroundColor DarkGray
@@ -95,21 +98,26 @@ function Invoke-EnvscribeAudit {
     $skippedCount = 0
     $scanRoots = @($env:USERPROFILE, $env:APPDATA, $env:LOCALAPPDATA) | Select-Object -Unique
     $heavyFolders = @()
+    $ignoredFolders = @()
     foreach ($root in $scanRoots) {
         Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object {
             if ($root -ieq $env:USERPROFILE -and $_.Name -ieq "AppData") { return }
-            if ($ignoredNorm -contains (Normalize-PathString $_.FullName).ToLower()) {
+            $isIgnored = $ignoredNorm -contains (Normalize-PathString $_.FullName).ToLower()
+            if ($isIgnored -and -not $ShowIgnored) {
                 $skippedCount++
                 return
             }
             if (-not ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
                 $sum = (Get-ChildItem -LiteralPath $_.FullName -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
-                if ($sum -gt 500MB) {
-                    $heavyFolders += [PSCustomObject]@{
-                        SizeBytes = $sum
-                        SizeGB    = [math]::Round($sum / 1GB, 2)
-                        Path      = $_.FullName
-                    }
+                $entry = [PSCustomObject]@{
+                    SizeBytes = $sum
+                    SizeGB    = [math]::Round($sum / 1GB, 2)
+                    Path      = $_.FullName
+                }
+                if ($isIgnored) {
+                    $ignoredFolders += $entry
+                } elseif ($sum -gt 500MB) {
+                    $heavyFolders += $entry
                 }
             }
         }
@@ -121,7 +129,11 @@ function Invoke-EnvscribeAudit {
             Write-Host "  [WARN] $($_.SizeGB) GB : $($_.Path)" -ForegroundColor DarkYellow
         }
     }
-    if ($skippedCount -gt 0) {
-        Write-Host "  [INFO] Skipped $skippedCount ignored path(s)." -ForegroundColor DarkGray
+    if ($ShowIgnored -and $ignoredFolders.Count -gt 0) {
+        $ignoredFolders | Sort-Object -Property SizeBytes -Descending | ForEach-Object {
+            Write-Host "  [IGNORED] $($_.SizeGB) GB : $($_.Path)" -ForegroundColor DarkGray
+        }
+    } elseif ($skippedCount -gt 0) {
+        Write-Host "  [INFO] Skipped $skippedCount ignored path(s). Use -ShowIgnored to inspect." -ForegroundColor DarkGray
     }
 }
