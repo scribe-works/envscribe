@@ -17,6 +17,9 @@
   - Every regular mutation of `manifest.json` must have a dedicated CLI command supporting `-DryRun` and automatic backups. Direct JSON editing by AI agents is a last resort, as CLI commands are deterministic and avoid search/replace overhead.
 - **Batch Inputs for List Operations:**
   - Commands operating on homogeneous lists (`set-link`, `add-path`, `remove-path`, `add-ignore`, `remove-ignore`) should accept `[string[]]` arrays so multiple entries can be processed in a single invocation.
+- **Structured CLI Help & Skill Sync:**
+  - Define CLI usage output via structured command metadata arrays with dynamic `PadRight` column alignment (never hardcode manual spacing in here-strings).
+  - Whenever a new CLI command or flag is added, manually update `skills/envscribe/SKILL.md` with concise, token-efficient usage syntax.
 - **Terminal Color Semantics:**
   - `Yellow`: Section headers (`=== ENVSCRIBE ... ===`) and actionable hints.
   - `Cyan`: Subsections (`[1]`, `[2]`) and manifest save confirmations.
