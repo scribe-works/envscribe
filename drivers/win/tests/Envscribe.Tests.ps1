@@ -1,6 +1,8 @@
-$LibDir = Join-Path (Split-Path -Parent $PSScriptRoot) "lib"
+$DriverDir = Split-Path -Parent $PSScriptRoot
+$LibDir = Join-Path $DriverDir "lib"
 . (Join-Path $LibDir "Manifest.ps1")
 . (Join-Path $LibDir "FsOps.ps1")
+. (Join-Path $LibDir "Discovery.ps1")
 
 Describe "Envscribe Core Unit Tests" {
     It "Contract-EnvPath replaces APPDATA and USERPROFILE properly" {
@@ -54,5 +56,52 @@ Describe "Envscribe Core Unit Tests" {
         $loaded.base_directories.Count | Should Be 1
         $loaded.audit.ignore_paths.Count | Should Be 0
         Remove-Item $tmp -Force
+    }
+
+    It "Test-IsSubPath detects nested paths accurately" {
+        Test-IsSubPath -Parent "F:\Cache" -Child "F:\Cache\pip" | Should Be $true
+        Test-IsSubPath -Parent "F:\Cache" -Child "F:\Cache" | Should Be $false
+        Test-IsSubPath -Parent "F:\Cache" -Child "F:\Cache2\pip" | Should Be $false
+    }
+
+    It "Backup-EnvironmentState creates both env and manifest snapshots" {
+        $tmpDir = Join-Path $env:TEMP ("envscribe_bkp_" + [guid]::NewGuid().ToString("N"))
+        New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+        $mp = Join-Path $tmpDir "manifest.json"
+        '{"schema_version":"1.0"}' | Set-Content -Path $mp -Encoding UTF8
+
+        Backup-EnvironmentState -ManifestPath $mp
+
+        $bkpDir = Join-Path $tmpDir ".envscribe"
+        @(Get-ChildItem -Path $bkpDir -Filter "backup-*.json").Count | Should Be 1
+        @(Get-ChildItem -Path $bkpDir -Filter "manifest-*.json").Count | Should Be 1
+        Remove-Item -Path $tmpDir -Recurse -Force
+    }
+
+    It "Get-LinkClassification classifies cache, tool, vault, and unknown targets" {
+        (Get-LinkClassification -Target "F:\Cache\pip").category | Should Be "cache"
+        (Get-LinkClassification -Target "F:\Tools\npm-global").category | Should Be "tool"
+        (Get-LinkClassification -Target "E:\iPhoneBackup").category | Should Be "vault"
+        (Get-LinkClassification -Target "D:\Misc\Data").category | Should Be "unknown"
+    }
+
+    It "Test-DirectoryLocked returns false for unlocked dir and true when file handle is open" {
+        $tmpDir = Join-Path $env:TEMP ("envscribe_lock_" + [guid]::NewGuid().ToString("N"))
+        New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+        Test-DirectoryLocked $tmpDir | Should Be $false
+
+        $lockFile = Join-Path $tmpDir "lock.txt"
+        $fs = [System.IO.File]::Open($lockFile, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        try {
+            Test-DirectoryLocked $tmpDir | Should Be $true
+        } finally {
+            $fs.Close()
+            Remove-Item -Path $tmpDir -Recurse -Force
+        }
+    }
+
+    It "envscribe.ps1 rejects unknown flags via CmdletBinding" {
+        $cli = Join-Path $DriverDir "envscribe.ps1"
+        { & $cli help -UnknownFlagTest } | Should Throw
     }
 }
