@@ -21,7 +21,7 @@
   - Define CLI usage output via structured command metadata arrays with dynamic `PadRight` column alignment (never hardcode manual spacing in here-strings).
   - Whenever a new CLI command or flag is added, manually update `skills/envscribe/SKILL.md` with concise, token-efficient usage syntax.
 - **Agent-First Naming & Skill Clarity:**
-  - Choose command and flag names so that `skills/envscribe/SKILL.md` stays maximally concise and self-explanatory. When designing or modifying any feature, verify from an AI agent's perspective that the skill alone clearly communicates how to invoke the CLI and what behavior to expect.
+  - Choose idiomatic command/flag names and explicit data-flow notation (`OS -> Manifest`, `Manifest -> OS`) that align with standard LLM priors (`git`, `terraform`, `chezmoi`), keeping `skills/envscribe/SKILL.md` maximally concise without redundant tutorials or examples. When designing or modifying any feature, verify from an AI agent's perspective that the skill alone clearly communicates how to invoke the CLI and what behavior to expect.
 - **Terminal Color Semantics:**
   - `Yellow`: Section headers (`=== ENVSCRIBE ... ===`) and actionable hints.
   - `Cyan`: Subsections (`[1]`, `[2]`) and manifest save confirmations.
