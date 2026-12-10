@@ -671,42 +671,61 @@ switch ($Command) {
     }
 
     default {
-        Write-Host @"
-Envscribe CLI - DevDrive & Environment Manager
+        $commands = @(
+            @{ Group = "Core";        Cmd = "init";          Args = "[-ManifestPath <path>] [-Scaffold <Drive>]"; Desc = "Scan OS and generate initial manifest.json" }
+            @{ Group = "Core";        Cmd = "audit";         Args = "[-ManifestPath <path>]"; Desc = "Verify EnvVars, PATH, Links, and C:\ folders > 500 MB" }
+            @{ Group = "Core";        Cmd = "sync";          Args = "[-ManifestPath <path>] [-Prune] [-DryRun]"; Desc = "Detect new or stale entries vs manifest (-Prune removes stale items)" }
+            @{ Group = "Core";        Cmd = "apply";         Args = "[-ManifestPath <path>] [-DryRun] [-Only <name>]"; Desc = "Apply manifest safely (with backups & lock check)" }
+            @{ Group = "Core";        Cmd = "clean";         Args = "[-ManifestPath <path>] [-Yes] [-DryRun]"; Desc = "Calculate & wipe safe_to_wipe caches and run prune commands" }
 
-Commands:
-  init        [-ManifestPath <path>] [-Scaffold <Drive>]
-                Scan OS and generate initial manifest.json
-  audit       [-ManifestPath <path>]
-                Verify EnvVars, PATH, Links, and C:\ folders > 500 MB
-  sync        [-ManifestPath <path>] [-Prune] [-DryRun]
-                Detect new or stale entries vs manifest (-Prune removes stale items)
-  apply       [-ManifestPath <path>] [-DryRun] [-Only <name>]
-                Apply manifest safely (with backups & lock check)
-  clean       [-ManifestPath <path>] [-Yes] [-DryRun]
-                Calculate & wipe safe_to_wipe caches and run prune commands
-  add         -Name <id> -Type <cache|tool|vault> -Source <p> -Target <p> [-SafeToWipe] [-DryRun]
-                Move directory, create Junction, and register in manifest
-  set-link    -Name <id1,id2,...> -SafeToWipe:`$true|`$false [-DryRun]
-                Toggle safe_to_wipe flag for one or more links
-  add-env     -Name <VAR> -Value <VAL> [-SafeToWipe[:`$true|`$false]] [-NoMigrate] [-DryRun]
-                Set User EnvVar, migrate old folder if changed, and optionally toggle wipe_targets
-  remove-env  -Name <VAR> [-DryRun]
-                Remove User EnvVar from registry and manifest
-  add-path      -Path <DIR1,DIR2,...> [-DryRun]
-                Add one or more directories to User PATH and manifest path_entries
-  remove-path   -Path <DIR1,DIR2,...> [-DryRun]
-                Remove one or more directories from User PATH and manifest path_entries
-  add-ignore    -Path <DIR1,DIR2,...> [-DryRun]
-                Ignore heavy C:\ folders in audit [5]
-  remove-ignore -Path <DIR1,DIR2,...> [-DryRun]
-                Remove folders from audit.ignore_paths
-  add-clean     [-Path <DIR1,DIR2,...>] [-Value "<cmd>"] [-DryRun]
-                Add wipe_targets or native prune commands to cleanup
-  remove-clean  [-Path <DIR1,DIR2,...>] [-Value "<cmd>"] [-DryRun]
-                Remove wipe_targets or native prune commands from cleanup
-  remove      -Name <id> [-Restore] [-DryRun]
-                Remove link from manifest (optionally restore files)
-"@
+            @{ Group = "Links";       Cmd = "add";           Args = "-Name <id> -Type <cache|tool|vault> -Source <p> -Target <p> [-SafeToWipe] [-DryRun]"; Desc = "Move directory, create Junction, and register in manifest" }
+            @{ Group = "Links";       Cmd = "remove";        Args = "-Name <id> [-Restore] [-DryRun]"; Desc = "Remove link from manifest (optionally restore files)" }
+            @{ Group = "Links";       Cmd = "set-link";      Args = "-Name <id1,id2,...> -SafeToWipe:`$true|`$false [-DryRun]"; Desc = "Toggle safe_to_wipe flag for one or more links" }
+
+            @{ Group = "Environment"; Cmd = "add-env";       Args = "-Name <VAR> -Value <VAL> [-SafeToWipe[:`$true|`$false]] [-NoMigrate] [-DryRun]"; Desc = "Set User EnvVar, migrate old folder if changed, and optionally toggle wipe_targets" }
+            @{ Group = "Environment"; Cmd = "remove-env";    Args = "-Name <VAR> [-DryRun]"; Desc = "Remove User EnvVar from registry and manifest" }
+            @{ Group = "Environment"; Cmd = "add-path";      Args = "-Path <DIR1,DIR2,...> [-DryRun]"; Desc = "Add one or more directories to User PATH and manifest path_entries" }
+            @{ Group = "Environment"; Cmd = "remove-path";   Args = "-Path <DIR1,DIR2,...> [-DryRun]"; Desc = "Remove one or more directories from User PATH and manifest path_entries" }
+
+            @{ Group = "Maintenance"; Cmd = "add-ignore";    Args = "-Path <DIR1,DIR2,...> [-DryRun]"; Desc = "Ignore heavy C:\ folders in audit" }
+            @{ Group = "Maintenance"; Cmd = "remove-ignore"; Args = "-Path <DIR1,DIR2,...> [-DryRun]"; Desc = "Remove folders from audit.ignore_paths" }
+            @{ Group = "Maintenance"; Cmd = "add-clean";     Args = "[-Path <DIR1,DIR2,...>] [-Value `"<cmd>`"] [-DryRun]"; Desc = "Add wipe_targets or native prune commands to cleanup" }
+            @{ Group = "Maintenance"; Cmd = "remove-clean";  Args = "[-Path <DIR1,DIR2,...>] [-Value `"<cmd>`"] [-DryRun]"; Desc = "Remove wipe_targets or native prune commands from cleanup" }
+        )
+
+        $maxCmdLen  = ($commands | ForEach-Object { $_.Cmd.Length } | Measure-Object -Maximum).Maximum
+        $maxArgsLen = ($commands | ForEach-Object { $_.Args.Length } | Measure-Object -Maximum).Maximum
+        $cmdCol     = $maxCmdLen + 2
+        $argsCol    = $maxArgsLen + 2
+        $descPad    = " " * (2 + $cmdCol + 2)
+
+        $termWidth = 80
+        try {
+            if ($Host.UI.RawUI.WindowSize.Width -gt 0) {
+                $termWidth = $Host.UI.RawUI.WindowSize.Width
+            }
+        } catch {}
+
+        $maxOneLineLen = 2 + $cmdCol + $argsCol + 60
+        $isOneLine = ($termWidth -ge $maxOneLineLen)
+
+        Write-Host "=== ENVSCRIBE CLI - DevDrive & Environment Manager ===" -ForegroundColor Yellow
+
+        $currentGroup = ""
+        foreach ($c in $commands) {
+            if ($c.Group -ne $currentGroup) {
+                $currentGroup = $c.Group
+                Write-Host "`n[$currentGroup]" -ForegroundColor Cyan
+            }
+            $paddedCmd = $c.Cmd.PadRight($cmdCol)
+            if ($isOneLine) {
+                $paddedArgs = $c.Args.PadRight($argsCol)
+                Write-Host "  $paddedCmd$paddedArgs" -NoNewline
+                Write-Host "# $($c.Desc)" -ForegroundColor DarkGray
+            } else {
+                Write-Host "  $paddedCmd$($c.Args)"
+                Write-Host "$descPad$($c.Desc)" -ForegroundColor DarkGray
+            }
+        }
     }
 }
