@@ -95,10 +95,15 @@ function Invoke-DiscoveryScan {
         }
     }
 
+    $winAppsExpanded = Normalize-PathString (Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps")
     $userPathRaw = [Environment]::GetEnvironmentVariable("Path", "User")
     $pathEntries = @()
     if ($userPathRaw) {
-        $pathEntries = @($userPathRaw -split ";" | Where-Object { $_ -ne "" -and ($_ -notmatch "^%USERPROFILE%\\AppData\\Local\\Microsoft\\WindowsApps") })
+        $pathEntries = @($userPathRaw -split ";" | Where-Object {
+            if ([string]::IsNullOrWhiteSpace($_)) { return $false }
+            $norm = Normalize-PathString $_
+            ($_ -notmatch "^%USERPROFILE%\\AppData\\Local\\Microsoft\\WindowsApps") -and ($norm -ine $winAppsExpanded)
+        })
     }
 
     return [PSCustomObject]@{
@@ -111,7 +116,8 @@ function Invoke-DiscoveryScan {
 function Invoke-EnvscribeInit {
     param(
         [string]$OutPath,
-        [string]$ScaffoldDrive
+        [string]$ScaffoldDrive,
+        [switch]$Force
     )
     if ($ScaffoldDrive) {
         $drv = $ScaffoldDrive.TrimEnd('\').TrimEnd(':') + ":"
@@ -138,8 +144,12 @@ function Invoke-EnvscribeInit {
             $env:ENVCFG_PATH = $targetPath
             Write-Host "[ENV] Bound ENVCFG_PATH = $targetPath" -ForegroundColor Green
         }
-        Write-Host "[WARN] Manifest already exists at '$targetPath'. Use 'envscribe sync' to update it." -ForegroundColor Yellow
-        return
+        if (-not $Force) {
+            Write-Host "[WARN] Manifest already exists at '$targetPath'. Use 'envscribe sync' to update it or 'envscribe init -Force' to recreate." -ForegroundColor Yellow
+            return
+        }
+        Backup-EnvironmentState -ManifestPath $targetPath
+        Write-Host "[INIT] Overwriting existing manifest at '$targetPath' (-Force)..." -ForegroundColor Yellow
     }
 
     Write-Host "[INIT] Scanning current Windows environment (read-only)..." -ForegroundColor Cyan

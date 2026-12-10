@@ -160,6 +160,23 @@ function Backup-EnvironmentState {
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText($backupFile, $json, $utf8NoBom)
     Write-Host "[BACKUP] User environment snapshot saved: $backupFile" -ForegroundColor DarkGray
+
+    if (Test-Path -LiteralPath $ManifestPath) {
+        $manifestBackupFile = Join-Path $backupDir "manifest-$stamp.json"
+        [System.IO.File]::Copy($ManifestPath, $manifestBackupFile, $true)
+        Write-Host "[BACKUP] Manifest snapshot saved: $manifestBackupFile" -ForegroundColor DarkGray
+    }
+}
+
+function Test-IsSubPath {
+    param(
+        [string]$Parent,
+        [string]$Child
+    )
+    if ([string]::IsNullOrWhiteSpace($Parent) -or [string]::IsNullOrWhiteSpace($Child)) { return $false }
+    $normParent = Normalize-PathString $Parent
+    $normChild = Normalize-PathString $Child
+    return $normChild.StartsWith("$normParent\", [System.StringComparison]::OrdinalIgnoreCase)
 }
 
 function Resolve-BatchInput {

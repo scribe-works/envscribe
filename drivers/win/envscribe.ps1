@@ -1,3 +1,4 @@
+[CmdletBinding()]
 param(
     [Parameter(Position = 0)]
     [ValidateSet("init", "audit", "sync", "apply", "clean", "add", "set-link", "add-env", "remove-env", "add-path", "remove-path", "add-ignore", "remove-ignore", "add-clean", "remove-clean", "remove", "help")]
@@ -22,6 +23,7 @@ param(
     [switch]$ShowIgnored,
     [switch]$List,
     [switch]$Yes,
+    [switch]$Force,
     [switch]$Help
 )
 
@@ -47,7 +49,7 @@ function Invoke-ApplyLink {
 
 switch ($Command) {
     "init" {
-        Invoke-EnvscribeInit -OutPath $OutPath -ScaffoldDrive $Scaffold
+        Invoke-EnvscribeInit -OutPath $OutPath -ScaffoldDrive $Scaffold -Force:$Force
     }
 
     "audit" {
@@ -196,7 +198,11 @@ switch ($Command) {
 
         foreach ($item in $nonEmpty) {
             Get-ChildItem -LiteralPath $item.Dir -Force -ErrorAction SilentlyContinue | ForEach-Object {
-                Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+                if (Test-IsReparsePoint $_.FullName) {
+                    [System.IO.Directory]::Delete($_.FullName)
+                } else {
+                    Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+                }
             }
             Write-Host "  [CLEANED] $($item.Label) ($($item.Dir))" -ForegroundColor Green
         }
@@ -226,6 +232,7 @@ switch ($Command) {
             status       = "active"
         }
         if (-not $DryRun) {
+            Backup-EnvironmentState -ManifestPath $mp
             $m.links += $newLink
             Save-Manifest -Data $m -Path $mp
         } else {
@@ -252,6 +259,13 @@ switch ($Command) {
         }
 
         if (-not $NoMigrate -and $oldVal -and ((Normalize-PathString $oldVal) -ine $normVal) -and ($oldVal.Length -gt 3) -and (Test-Path -LiteralPath $oldVal -PathType Container)) {
+            $normOld = Normalize-PathString $oldVal
+            $isBaseDir = @($m.base_directories | ForEach-Object { (Normalize-PathString (Expand-EnvPath $_ -Volumes $m.volumes)).ToLower() }) -contains $normOld.ToLower()
+            if ($isBaseDir -or (Test-IsSubPath -Parent $normOld -Child $normVal)) {
+                Write-Host "  [BLOCKED] Refusing to migrate '$normOld' into '$normVal' (base directory or nested target)." -ForegroundColor Red
+                Write-Host "    -> Action: Re-run with -NoMigrate or move files manually." -ForegroundColor Yellow
+                exit 1
+            }
             if (Test-DirectoryLocked $oldVal) {
                 $hint = Get-LockHint -Path $oldVal -LinkName $Name
                 Write-Host "  [BLOCKED] '$oldVal' is locked by a running process." -ForegroundColor Red
@@ -642,6 +656,7 @@ switch ($Command) {
             }
         }
         if ($updated -gt 0 -and -not $DryRun) {
+            Backup-EnvironmentState -ManifestPath $mp
             Save-Manifest -Data $m -Path $mp
         }
     }
@@ -657,6 +672,9 @@ switch ($Command) {
         if (-not $targetLink) {
             Write-Error "Link '$Name' not found in manifest."
             exit 1
+        }
+        if (-not $DryRun) {
+            Backup-EnvironmentState -ManifestPath $mp
         }
         if ($Restore) {
             $src = Expand-EnvPath $targetLink.source -Volumes $m.volumes
@@ -686,7 +704,7 @@ switch ($Command) {
 
     default {
         $commands = @(
-            @{ Group = "Core";        Cmd = "init";          Args = "[-ManifestPath <path>] [-Scaffold <Drive>]"; Desc = "Scan OS and generate initial manifest.json" }
+            @{ Group = "Core";        Cmd = "init";          Args = "[-ManifestPath <path>] [-Scaffold <Drive>] [-Force]"; Desc = "Scan OS and generate initial manifest.json" }
             @{ Group = "Core";        Cmd = "audit";         Args = "[-ManifestPath <path>] [-ShowIgnored]"; Desc = "Verify EnvVars, PATH, Links, and C:\ folders > 500 MB" }
             @{ Group = "Core";        Cmd = "sync";          Args = "[-ManifestPath <path>] [-Prune] [-DryRun]"; Desc = "Detect new or stale entries vs manifest (-Prune removes stale items)" }
             @{ Group = "Core";        Cmd = "apply";         Args = "[-ManifestPath <path>] [-DryRun] [-Only <name>]"; Desc = "Apply manifest safely (with backups & lock check)" }
