@@ -78,8 +78,10 @@ Describe "Envscribe Core Unit Tests" {
         Remove-Item -Path $tmpDir -Recurse -Force
     }
 
-    It "Get-LinkClassification classifies cache, tool, vault, and unknown targets" {
-        (Get-LinkClassification -Target "F:\Cache\pip").category | Should Be "cache"
+    It "Get-LinkClassification classifies cache, tool, vault, and unknown targets with safe_to_wipe disabled by default" {
+        $cacheCls = Get-LinkClassification -Target "F:\Cache\pip"
+        $cacheCls.category | Should Be "cache"
+        $cacheCls.safe_to_wipe | Should Be $false
         (Get-LinkClassification -Target "F:\Tools\npm-global").category | Should Be "tool"
         (Get-LinkClassification -Target "E:\iPhoneBackup").category | Should Be "vault"
         (Get-LinkClassification -Target "D:\Misc\Data").category | Should Be "unknown"
