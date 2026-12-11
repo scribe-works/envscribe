@@ -16,6 +16,7 @@ param(
     [string]$OutPath,
     [string]$Scaffold,
     [switch]$SafeToWipe,
+    [switch]$NoSafeToWipe,
     [switch]$Restore,
     [switch]$DryRun,
     [switch]$NoMigrate,
@@ -277,8 +278,8 @@ switch ($Command) {
             if (-not $moved) { exit 1 }
         }
 
-        $hasWipeFlag = $PSBoundParameters.ContainsKey("SafeToWipe")
-        $wipeVal = [bool]$SafeToWipe
+        $hasWipeFlag = $PSBoundParameters.ContainsKey("SafeToWipe") -or $PSBoundParameters.ContainsKey("NoSafeToWipe")
+        $wipeVal = if ($PSBoundParameters.ContainsKey("NoSafeToWipe")) { $false } else { [bool]$SafeToWipe }
         $wipeTargetEntry = "$manifestVal\*"
 
         if ($DryRun) {
@@ -521,10 +522,6 @@ switch ($Command) {
     }
 
     "add-clean" {
-        if (-not $Path -and -not $Value) {
-            Write-Error "Usage: envscribe add-clean [-Path <DIR1,DIR2,...>] [-Value `"<command>`"] [-DryRun]"
-            exit 1
-        }
         $mp = Resolve-ManifestPath -ExplicitPath $OutPath
         $m = Load-Manifest -Path $mp
         $changed = $false
@@ -567,11 +564,19 @@ switch ($Command) {
         }
 
         if ($changed -and -not $DryRun) { Save-Manifest -Data $m -Path $mp }
+        if ($List -or (-not $Path -and -not $Value)) {
+            Write-Host "`n[CLEANUP WIPE TARGETS] ($($m.cleanup.wipe_targets.Count)):" -ForegroundColor Cyan
+            if ($m.cleanup.wipe_targets.Count -eq 0) { Write-Host "  (empty)" -ForegroundColor DarkGray }
+            else { foreach ($wt in $m.cleanup.wipe_targets) { Write-Host "  $wt" -ForegroundColor DarkGray } }
+            Write-Host "`n[CLEANUP COMMANDS] ($($m.cleanup.commands.Count)):" -ForegroundColor Cyan
+            if ($m.cleanup.commands.Count -eq 0) { Write-Host "  (empty)" -ForegroundColor DarkGray }
+            else { foreach ($cmd in $m.cleanup.commands) { Write-Host "  $cmd" -ForegroundColor DarkGray } }
+        }
     }
 
     "remove-clean" {
-        if (-not $Path -and -not $Value) {
-            Write-Error "Usage: envscribe remove-clean [-Path <DIR1,DIR2,...>] [-Value `"<command>`"] [-DryRun]"
+        if (-not $Path -and -not $Value -and -not $List) {
+            Write-Error "Usage: envscribe remove-clean [-Path <DIR1,DIR2,...>] [-Value `"<command>`"] [-List] [-DryRun]"
             exit 1
         }
         $mp = Resolve-ManifestPath -ExplicitPath $OutPath
@@ -617,17 +622,27 @@ switch ($Command) {
         }
 
         if ($changed -and -not $DryRun) { Save-Manifest -Data $m -Path $mp }
+        if ($List) {
+            Write-Host "`n[CLEANUP WIPE TARGETS] ($($m.cleanup.wipe_targets.Count)):" -ForegroundColor Cyan
+            if ($m.cleanup.wipe_targets.Count -eq 0) { Write-Host "  (empty)" -ForegroundColor DarkGray }
+            else { foreach ($wt in $m.cleanup.wipe_targets) { Write-Host "  $wt" -ForegroundColor DarkGray } }
+            Write-Host "`n[CLEANUP COMMANDS] ($($m.cleanup.commands.Count)):" -ForegroundColor Cyan
+            if ($m.cleanup.commands.Count -eq 0) { Write-Host "  (empty)" -ForegroundColor DarkGray }
+            else { foreach ($cmd in $m.cleanup.commands) { Write-Host "  $cmd" -ForegroundColor DarkGray } }
+        }
     }
 
     "set-link" {
-        if (-not $Name -or -not $PSBoundParameters.ContainsKey("SafeToWipe")) {
-            Write-Error "Usage: envscribe set-link -Name <id1,id2,...> -SafeToWipe:`$true|`$false [-DryRun]"
+        $hasSafe = $PSBoundParameters.ContainsKey("SafeToWipe")
+        $hasNoSafe = $PSBoundParameters.ContainsKey("NoSafeToWipe")
+        if (-not $Name -or (-not $hasSafe -and -not $hasNoSafe) -or ($hasSafe -and $hasNoSafe)) {
+            Write-Error "Usage: envscribe set-link -Name <id1,id2,...> (-SafeToWipe | -NoSafeToWipe) [-DryRun]"
             exit 1
         }
         $mp = Resolve-ManifestPath -ExplicitPath $OutPath
         $m = Load-Manifest -Path $mp
         $names = @($Name -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" })
-        $flagVal = [bool]$SafeToWipe
+        $flagVal = if ($hasNoSafe) { $false } else { $true }
         $updated = 0
 
         foreach ($n in $names) {
@@ -712,17 +727,17 @@ switch ($Command) {
 
             @{ Group = "Links";       Cmd = "add";           Args = "-Name <id> -Type <cache|tool|vault> -Source <p> -Target <p> [-SafeToWipe] [-DryRun]"; Desc = "Move directory, create Junction, and register in manifest" }
             @{ Group = "Links";       Cmd = "remove";        Args = "-Name <id> [-Restore] [-DryRun]"; Desc = "Remove link from manifest (optionally restore files)" }
-            @{ Group = "Links";       Cmd = "set-link";      Args = "-Name <id1,id2,...> -SafeToWipe:`$true|`$false [-DryRun]"; Desc = "Toggle safe_to_wipe flag for one or more links" }
+            @{ Group = "Links";       Cmd = "set-link";      Args = "-Name <id1,id2,...> (-SafeToWipe | -NoSafeToWipe) [-DryRun]"; Desc = "Toggle safe_to_wipe flag for one or more links" }
 
-            @{ Group = "Environment"; Cmd = "add-env";       Args = "-Name <VAR> -Value <VAL> [-SafeToWipe[:`$true|`$false]] [-NoMigrate] [-DryRun]"; Desc = "Set User EnvVar, migrate old folder if changed, and optionally toggle wipe_targets" }
+            @{ Group = "Environment"; Cmd = "add-env";       Args = "-Name <VAR> -Value <VAL> [-SafeToWipe | -NoSafeToWipe] [-NoMigrate] [-DryRun]"; Desc = "Set User EnvVar, migrate old folder if changed, and optionally toggle wipe_targets" }
             @{ Group = "Environment"; Cmd = "remove-env";    Args = "-Name <VAR> [-DryRun]"; Desc = "Remove User EnvVar from registry and manifest" }
             @{ Group = "Environment"; Cmd = "add-path";      Args = "-Path <DIR1,DIR2,...> [-DryRun]"; Desc = "Add one or more directories to User PATH and manifest path_entries" }
             @{ Group = "Environment"; Cmd = "remove-path";   Args = "-Path <DIR1,DIR2,...> [-DryRun]"; Desc = "Remove one or more directories from User PATH and manifest path_entries" }
 
             @{ Group = "Maintenance"; Cmd = "add-ignore";    Args = "[-Path <DIR1,DIR2,...>] [-List] [-DryRun]"; Desc = "Ignore heavy C:\ folders in audit (no args lists current)" }
             @{ Group = "Maintenance"; Cmd = "remove-ignore"; Args = "-Path <DIR1,DIR2,...> [-List] [-DryRun]"; Desc = "Remove folders from audit.ignore_paths" }
-            @{ Group = "Maintenance"; Cmd = "add-clean";     Args = "[-Path <DIR1,DIR2,...>] [-Value `"<cmd>`"] [-DryRun]"; Desc = "Add wipe_targets or native prune commands to cleanup" }
-            @{ Group = "Maintenance"; Cmd = "remove-clean";  Args = "[-Path <DIR1,DIR2,...>] [-Value `"<cmd>`"] [-DryRun]"; Desc = "Remove wipe_targets or native prune commands from cleanup" }
+            @{ Group = "Maintenance"; Cmd = "add-clean";     Args = "[-Path <DIR1,DIR2,...>] [-Value `"<cmd>`"] [-List] [-DryRun]"; Desc = "Add wipe_targets or prune commands to cleanup (no args lists current)" }
+            @{ Group = "Maintenance"; Cmd = "remove-clean";  Args = "[-Path <DIR1,DIR2,...>] [-Value `"<cmd>`"] [-List] [-DryRun]"; Desc = "Remove wipe_targets or prune commands from cleanup" }
         )
 
         $maxCmdLen  = ($commands | ForEach-Object { $_.Cmd.Length } | Measure-Object -Maximum).Maximum

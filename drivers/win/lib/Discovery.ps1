@@ -42,7 +42,7 @@ function Get-LinkClassification {
     param([string]$Target)
     $t = $Target.ToLower()
     if ($t -match "\\cache\\" -or $t -match "cache$") {
-        return @{ category = "cache"; safe_to_wipe = $true; status = "active" }
+        return @{ category = "cache"; safe_to_wipe = $false; status = "active" }
     }
     if ($t -match "\\tools\\" -or $t -match "global$") {
         return @{ category = "tool"; safe_to_wipe = $false; status = "active" }
